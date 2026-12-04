@@ -18,3 +18,4 @@ DerivedData/
 !.env.example
 
 .build-derived/
+build/

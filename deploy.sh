@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+DERIVED_DATA="$REPO_DIR/build/DerivedData"
+APP_DST="/Applications/Hermes.app"
+SIGN_IDENTITY="${HERMES_SIGN_IDENTITY:-62255425B61AD0487E66C097CA4DE1299C330B92}"
+
+cd "$REPO_DIR"
+
+if command -v xcodegen >/dev/null 2>&1 && { [[ ! -d "$REPO_DIR/Hermes.xcodeproj" ]] || [[ "$REPO_DIR/project.yml" -nt "$REPO_DIR/Hermes.xcodeproj/project.pbxproj" ]]; }; then
+  echo "==> Regenerating Hermes.xcodeproj via xcodegen..."
+  xcodegen generate
+fi
+
+echo "==> Building Hermes (Release arm64)..."
+xcodebuild \
+  -project Hermes.xcodeproj \
+  -scheme Hermes \
+  -destination 'platform=macOS,arch=arm64' \
+  -configuration Release \
+  -derivedDataPath "$DERIVED_DATA" \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+
+APP_SRC="$DERIVED_DATA/Build/Products/Release/Hermes.app"
+if [[ ! -d "$APP_SRC" ]]; then
+  echo "ERROR: Built app not found at $APP_SRC" >&2
+  exit 1
+fi
+
+echo "==> Stopping running Hermes..."
+pkill -x Hermes 2>/dev/null || true
+sleep 0.5
+
+echo "==> Installing to $APP_DST..."
+mkdir -p "$APP_DST"
+rsync -a --delete "$APP_SRC/" "$APP_DST/"
+
+echo "==> Signing $APP_DST with stable identity ($SIGN_IDENTITY)..."
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DST"
+
+echo "==> Verifying signature..."
+codesign --verify --deep --strict "$APP_DST"
+codesign -d -r - "$APP_DST" 2>&1 | sed 's/^/    /'
+
+echo "==> Launching $APP_DST..."
+open -a "$APP_DST"
+echo "==> Done."
