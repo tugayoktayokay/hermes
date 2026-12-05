@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 struct ChatScreen: View {
     @Bindable var conversation: ConversationModel
     let workspace: BotWorkspace
+    #if os(macOS)
+    /// False while kept warm behind another detail route so toolbar and inspector stay hidden.
+    var isActive = true
+    #endif
 
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -69,7 +73,7 @@ struct ChatScreen: View {
     /// beside the sidebar (661 pt on the Duo's inner display) still gets the column.
     private var usesInspectorPanel: Bool {
         #if os(macOS)
-        true
+        isActive
         #else
         WindowLayout.inspectorPlacement(
             width: windowWidth > 0 ? windowWidth : screenSize.width, height: screenSize.height,
@@ -199,7 +203,9 @@ struct ChatScreen: View {
             if focused { closeBotCardsPanel() }
         }
         #if os(macOS)
-        .toolbar { toolbar }
+        .toolbar {
+            if isActive { toolbar }
+        }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         #endif
         .environment(\.helperNavigator, helperNavigator)
