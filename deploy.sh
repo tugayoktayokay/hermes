@@ -38,6 +38,11 @@ echo "==> Installing to $APP_DST..."
 mkdir -p "$APP_DST"
 rsync -a --delete "$APP_SRC/" "$APP_DST/"
 
+# Remove the build-tree .app copy and hide build/ from Spotlight so macOS never shows two Hermes apps.
+touch "$REPO_DIR/build/.metadata_never_index"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP_SRC" 2>/dev/null || true
+rm -rf "$APP_SRC"
+
 echo "==> Signing $APP_DST with stable identity ($SIGN_IDENTITY)..."
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DST"
 
