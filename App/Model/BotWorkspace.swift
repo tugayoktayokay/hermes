@@ -34,6 +34,11 @@ final class BotWorkspace: Identifiable {
             if case .online(let version?) = connection, let record = deliveryProtection, record.version != version {
                 noteDeliveries([])
             }
+            if connection.isOnline {
+                for conversation in conversations.values {
+                    conversation.clearUnreachableBanner()
+                }
+            }
         }
     }
     private(set) var capabilities: ServerCapabilities?
@@ -1802,6 +1807,9 @@ final class BotWorkspace: Identifiable {
             switch liveness {
             case .answering:
                 updateBusy { $0.answered(ticket) }
+                for conversation in conversations.values {
+                    conversation.clearUnreachableBanner()
+                }
                 return true
             case .busy:
                 // A health check left unanswered: no turn of the person's holds that up.

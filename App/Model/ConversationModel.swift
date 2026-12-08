@@ -1447,6 +1447,7 @@ final class ConversationModel: Identifiable {
                 await applyLoaded(transcript)
                 LoadTrace.mark(stableKey, "applied \(items.count) items")
                 loadState = .loaded
+                clearUnreachableBanner()
                 settleOutbox()
                 quietRetries = 0
                 needsReconcile = false
@@ -5325,9 +5326,17 @@ final class ConversationModel: Identifiable {
         }
     }
 
+    /// Clears a stale connectivity banner once the gateway answers again.
+    func clearUnreachableBanner() {
+        if case .unreachable = banner {
+            banner = nil
+        }
+    }
+
     /// Called when the app returns to the foreground. The socket may have died while
     /// suspended, so re-attach to the run at once; or reload a turn that ended offline.
     func resumeIfNeeded() {
+        clearUnreachableBanner()
         // The roster reconnects chats that run over its socket.
         guard !isBotChat, !(turnUsesGateway && isWorking) else { return }
         if isWorking, live?.runID != nil {
