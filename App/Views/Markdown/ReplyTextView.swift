@@ -29,13 +29,16 @@ struct ReplyTextView: NSViewRepresentable {
     let reply: ReplyText
     /// The sentence Listen is reading (`docs/voice.md` §3).
     var highlight: SpokenSentence?
+    @State private var layoutTick = 0
 
     func makeNSView(context: Context) -> ReplyNSTextView {
         ReplyNSTextView(reply: reply)
     }
 
     func updateNSView(_ view: ReplyNSTextView, context: Context) {
+        _ = layoutTick
         view.environment.values = context.environment
+        view.onHeightSettle = { layoutTick &+= 1 }
         view.show(reply)
         view.light(highlight)
     }
@@ -671,6 +674,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     private var lastMeasuredHeight: CGFloat = 0
     private var lastResizeTime: CFTimeInterval = 0
     private var settleWorkItem: DispatchWorkItem?
+    var onHeightSettle: (() -> Void)?
 
     init(reply: ReplyText) {
         self.reply = reply
@@ -849,6 +853,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             invalidateIntrinsicContentSize()
             needsLayout = true
             superview?.needsLayout = true
+            onHeightSettle?()
         }
     }
 

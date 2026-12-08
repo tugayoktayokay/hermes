@@ -307,6 +307,9 @@ struct ChatScreen: View {
     var body: some View {
         chatBaseBody
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
+            #if os(macOS)
+            guard isActive else { return false }
+            #endif
             // Every drop is taken, and what this chat can't send is said in the composer's
             // "Can't Attach" alert, never refused silently (`docs/errors.md` §10.1).
             AttachmentLoader.load(providers, into: conversation)
@@ -325,7 +328,12 @@ struct ChatScreen: View {
         }
         #endif
         // ⌥⌘V (Chat → Talk): start a call here; the menu ends one.
-        .onChange(of: workspace.voiceToggleRequests) { startTalk() }
+        .onChange(of: workspace.voiceToggleRequests) {
+            #if os(macOS)
+            guard isActive else { return }
+            #endif
+            startTalk()
+        }
         // Type, in the call: the cursor goes to this chat's field.
         .onChange(of: TalkCenter.shared.typeRequests) {
             guard TalkCenter.shared.session?.conversation === conversation else { return }

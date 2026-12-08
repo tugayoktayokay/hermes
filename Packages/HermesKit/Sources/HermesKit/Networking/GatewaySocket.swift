@@ -311,7 +311,7 @@ public actor GatewaySocket {
     /// Every frame and the final close, for as long as the caller iterates.
     public func messages() -> AsyncStream<Message> {
         let id = UUID()
-        let (stream, continuation) = AsyncStream<Message>.makeStream(bufferingPolicy: .bufferingOldest(2048))
+        let (stream, continuation) = AsyncStream<Message>.makeStream(bufferingPolicy: .unbounded)
         guard task != nil else {
             // Already closed: say so at once rather than leaving the caller waiting forever.
             continuation.yield(.closed(Failure.disconnected(hostWord)))
