@@ -61,6 +61,11 @@ struct ModelPickerView: View {
 
     @State private var query = ""
     @State private var expandedProviders: Set<String> = []
+    @FocusState private var searchFocused: Bool
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private var providers: [ModelProvider] {
         workspace.modelOptions?.usableProviders ?? []
@@ -118,16 +123,46 @@ struct ModelPickerView: View {
                     .foregroundStyle(Theme.tertiaryText)
                 TextField("Search models", text: $query)
                     .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .autocorrectionDisabled()
+                    .onSubmit {
+                        if let first = firstVisibleMatch {
+                            select(first)
+                        }
+                    }
+                    .onKeyPress(.escape) {
+                        if !query.isEmpty {
+                            query = ""
+                            return .handled
+                        }
+                        onDone()
+                        return .handled
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Theme.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
             }
             .font(.callout)
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(Theme.controlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+            .onTapGesture { searchFocused = true }
             .padding(8)
             ScrollView {
                 VStack(spacing: 2) {
-                    macRow(title: String(localized: "Gateway default"), subtitle: workspace.defaultModelName, isSelected: conversation.model == nil) {
-                        select(nil)
+                    if showsDefaultRow {
+                        macRow(title: String(localized: "Gateway default"), subtitle: workspace.defaultModelName, isSelected: conversation.model == nil) {
+                            select(nil)
+                        }
                     }
                     ForEach(providers) { provider in
                         let models = visibleModels(for: provider)
@@ -143,7 +178,7 @@ struct ModelPickerView: View {
                                     select(ModelSelection(provider: provider.slug, model: model))
                                 }
                             }
-                            if query.isEmpty && provider.models.count > models.count {
+                            if trimmedQuery.isEmpty && provider.models.count > models.count {
                                 Button("Show all \(provider.models.count)") { expandedProviders.insert(provider.slug) }
                                     .buttonStyle(.plain)
                                     .font(.caption)
@@ -153,6 +188,13 @@ struct ModelPickerView: View {
                                     .padding(.vertical, 4)
                             }
                         }
+                    }
+                    if !trimmedQuery.isEmpty && !showsDefaultRow && !hasVisibleModels {
+                        Text("No matching models")
+                            .font(.callout)
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
                     }
                     if !needingKeys.isEmpty {
                         // The iPhone list's header and footer, so the Mac says why too
@@ -217,6 +259,11 @@ struct ModelPickerView: View {
             .frame(height: 30)
         }
         .frame(width: 300, height: 380)
+        .onAppear {
+            DispatchQueue.main.async {
+                searchFocused = true
+            }
+        }
     }
 
     private func macRow(title: String, subtitle: String?, isSelected: Bool, isDisabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -377,10 +424,50 @@ struct ModelPickerView: View {
         #endif
     }
 
+    private static let searchLocale = Locale(identifier: "en_US_POSIX")
+
+    private static func normalizeSearch(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: searchLocale)
+    }
+
+    private static func searchTokens(_ query: String) -> [String] {
+        normalizeSearch(query)
+            .split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" || $0 == "/" })
+            .map(String.init)
+    }
+
+    private static func matches(_ tokens: [String], in haystack: String) -> Bool {
+        let normalized = normalizeSearch(haystack)
+        return tokens.allSatisfy { normalized.contains($0) }
+    }
+
+    private var showsDefaultRow: Bool {
+        guard !trimmedQuery.isEmpty else { return true }
+        let tokens = Self.searchTokens(trimmedQuery)
+        let haystack = ["Gateway default", "default", workspace.defaultModelName ?? "", workspace.modelOptions?.model ?? ""].joined(separator: " ")
+        return Self.matches(tokens, in: haystack)
+    }
+
+    private var hasVisibleModels: Bool {
+        providers.contains { !visibleModels(for: $0).isEmpty }
+    }
+
+    private var firstVisibleMatch: ModelSelection? {
+        for provider in providers {
+            if let model = visibleModels(for: provider).first(where: { !provider.isUnavailable($0) }) {
+                return ModelSelection(provider: provider.slug, model: model)
+            }
+        }
+        return nil
+    }
+
     private func visibleModels(for provider: ModelProvider) -> [String] {
-        if !query.isEmpty {
-            return provider.models.filter {
-                $0.localizedCaseInsensitiveContains(query) || provider.name.localizedCaseInsensitiveContains(query)
+        let q = trimmedQuery
+        if !q.isEmpty {
+            let tokens = Self.searchTokens(q)
+            return provider.models.filter { model in
+                let haystack = "\(model) \(ModelNames.display(model)) \(provider.name) \(provider.slug)"
+                return Self.matches(tokens, in: haystack)
             }
         }
         if expandedProviders.contains(provider.slug) {

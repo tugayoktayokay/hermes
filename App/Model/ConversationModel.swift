@@ -6209,24 +6209,37 @@ extension ConversationModel {
         // A switch the gateway didn't take leaves the chat with what it had, and says so: the
         // message still goes (`docs/errors.md` §15.2).
         var notApplied: [(setting: String, error: any Error)] = []
-        if let model, model != previous?.model {
-            var result: JSONValue?
-            do {
-                result = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(model.model) --provider \(model.provider)"),
-                ])
-            } catch {
-                notApplied.append((model.shortName, error))
-                applied.model = previous?.model
-            }
-            if result?["confirm_required"]?.boolValue == true {
-                // Hermes held the switch back (an expensive model): this message goes with the model
-                // the chat had, and the person decides about the new one.
-                let message = result?["confirm_message"]?.stringValue ?? result?["warning"]?.stringValue ?? ""
-                modelConfirmation = ModelConfirmation(selection: model, message: message)
-                self.model = previous?.model
-                applied.model = previous?.model
+        if model != previous?.model {
+            if let model {
+                var result: JSONValue?
+                do {
+                    result = try await roster.request("config.set", [
+                        "session_id": .string(runtime), "key": .string("model"),
+                        "value": .string("\(model.model) --provider \(model.provider)"),
+                    ])
+                } catch {
+                    notApplied.append((model.shortName, error))
+                    applied.model = previous?.model
+                }
+                if result?["confirm_required"]?.boolValue == true {
+                    // Hermes held the switch back (an expensive model): this message goes with the model
+                    // the chat had, and the person decides about the new one.
+                    let message = result?["confirm_message"]?.stringValue ?? result?["warning"]?.stringValue ?? ""
+                    modelConfirmation = ModelConfirmation(selection: model, message: message)
+                    self.model = previous?.model
+                    applied.model = previous?.model
+                }
+            } else if previous?.model != nil {
+                // User switched back to "Gateway default": reset the session's model override.
+                do {
+                    _ = try await roster.request("config.set", [
+                        "session_id": .string(runtime), "key": .string("model"),
+                        "value": .string("reset"),
+                    ])
+                } catch {
+                    notApplied.append((String(localized: "gateway default model"), error))
+                    applied.model = previous?.model
+                }
             }
         }
         if let reasoningEffort, reasoningEffort != previous?.effort {
