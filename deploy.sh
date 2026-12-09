@@ -34,21 +34,30 @@ echo "==> Stopping running Hermes..."
 pkill -x Hermes 2>/dev/null || true
 sleep 0.5
 
-echo "==> Installing to $APP_DST..."
-mkdir -p "$APP_DST"
-rsync -a --delete "$APP_SRC/" "$APP_DST/"
+echo "==> Staging new bundle to ${APP_DST}.new..."
+APP_NEW="${APP_DST}.new"
+APP_OLD="${APP_DST}.old"
+rm -rf "$APP_NEW" "$APP_OLD"
+ditto "$APP_SRC" "$APP_NEW"
+
+echo "==> Signing $APP_NEW with stable identity ($SIGN_IDENTITY)..."
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_NEW"
+
+echo "==> Verifying signature..."
+codesign --verify --deep --strict "$APP_NEW"
+codesign -d -r - "$APP_NEW" 2>&1 | sed 's/^/    /'
+
+echo "==> Swapping into $APP_DST..."
+if [[ -d "$APP_DST" ]]; then
+  mv "$APP_DST" "$APP_OLD"
+fi
+mv "$APP_NEW" "$APP_DST"
+rm -rf "$APP_OLD"
 
 # Remove the build-tree .app copy and hide build/ from Spotlight so macOS never shows two Hermes apps.
 touch "$REPO_DIR/build/.metadata_never_index"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP_SRC" 2>/dev/null || true
 rm -rf "$APP_SRC"
-
-echo "==> Signing $APP_DST with stable identity ($SIGN_IDENTITY)..."
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DST"
-
-echo "==> Verifying signature..."
-codesign --verify --deep --strict "$APP_DST"
-codesign -d -r - "$APP_DST" 2>&1 | sed 's/^/    /'
 
 echo "==> Launching $APP_DST..."
 open -a "$APP_DST"
