@@ -117,7 +117,7 @@ struct ChatScreen: View {
         isWide && conversation.isKnownEmpty
     }
 
-    var body: some View {
+    private var chatBaseBody: some View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
             CeilingMarker(ceiling: $ceiling)
@@ -270,6 +270,10 @@ struct ChatScreen: View {
             composerFocused = false
             showsPermissions = false
         }
+    }
+
+    var body: some View {
+        chatBaseBody
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             // Every drop is taken, and what this chat can't send is said in the composer's
             // "Can't Attach" alert, never refused silently (`docs/errors.md` §10.1).
