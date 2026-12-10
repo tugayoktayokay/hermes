@@ -5343,8 +5343,9 @@ final class ConversationModel: Identifiable {
 
     /// Clears a stale connectivity banner once the gateway answers again.
     func clearUnreachableBanner() {
-        if case .unreachable = banner {
+        if banner?.family == .connection {
             banner = nil
+            bannerRetry = nil
         }
     }
 
