@@ -4128,8 +4128,23 @@ final class ConversationModel: Identifiable {
                 return
             }
             if live?.runID == nil, SendFailure.overHTTP(error) != .mayHaveArrived {
+                // If the API server refused a gateway-owned chat while the gateway socket is down,
+                // either nudge a silent reconnect or explain that gateway sign-in needs refreshing.
+                var displayedError: any Error = error
+                if case HermesError.server(409, "permission_denied", _) = error,
+                   let roster = gatewayRoster, !roster.isConnected {
+                    if roster.stop == .refused {
+                        displayedError = HermesError.server(
+                            status: 409,
+                            code: nil,
+                            message: String(localized: "Gateway sign-in expired. Open Settings → Gateways → Edit Gateway and sign in again to reconnect.")
+                        )
+                    } else {
+                        Task { await roster.reconnectNow() }
+                    }
+                }
                 // Nothing started on the server; give the message back to the composer.
-                restoreDraft(text: text, images: images, files: files, error: error)
+                restoreDraft(text: text, images: images, files: files, error: displayedError)
                 return
             }
             if error is CancellationError {

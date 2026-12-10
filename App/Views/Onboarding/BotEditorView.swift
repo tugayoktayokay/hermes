@@ -770,6 +770,7 @@ struct BotEditorView: View {
                 guard !Task.isCancelled else { return }
                 phase = .connected(detail)
                 var added: BotConfiguration?
+                let savedBackendPassword = (signIn == .password && !backendPassword.isEmpty) ? backendPassword : nil
                 if var bot = editingBot {
                     bot.name = finalName
                     bot.baseURL = url
@@ -778,12 +779,14 @@ struct BotEditorView: View {
                     bot.access = access.access
                     try app.updateBot(
                         bot, apiKey: typedKey.isEmpty ? nil : typedKey, backendCredential: credential,
+                        backendPassword: savedBackendPassword,
                         accessSecret: access.typedSecret, certificate: access.identity,
                         accessSession: .set(access.savedSession), editing: editingBot, botModeStop: botModeStop
                     )
                 } else {
                     added = try app.addBot(
                         name: finalName, baseURL: url, apiKey: key, accent: accent, backend: link, backendCredential: credential,
+                        backendPassword: savedBackendPassword,
                         access: access.access, accessSecret: access.typedSecret, certificate: access.identity,
                         accessSession: access.savedSession
                     )

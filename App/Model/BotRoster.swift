@@ -572,16 +572,22 @@ final class BotRoster {
                     state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
                     return
                 }
-                guard link.signIn == .automatic else {
+                if link.signIn == .automatic {
+                    _ = try await client.discoverSessionToken()
+                } else if try await reSignInWithStoredPassword() {
+                    // Fresh session cookies saved via client.onCredentialChange.
+                } else if store.needsAnotherRead(bot) {
+                    state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
+                    return
+                } else {
                     state = .signInRequired(Problem.botSignInMissing(in: problemContext))
                     return
                 }
-                _ = try await client.discoverSessionToken()
             }
             watchForStartingHermes(generation: generation)
             let socket: GatewaySocket
             do {
-                socket = try await client.connectGatewaySocket()
+                socket = try await openSocket()
                 endStartingWatch()
             } catch {
                 endStartingWatch()
@@ -781,6 +787,37 @@ final class BotRoster {
             try? await Task.sleep(for: .milliseconds(250))
         }
         return version
+    }
+
+    private func openSocket() async throws -> GatewaySocket {
+        do {
+            return try await client.connectGatewaySocket()
+        } catch let failure as BackendClient.Failure where failure == .signInRequired {
+            guard try await reSignInWithStoredPassword() else { throw failure }
+            return try await client.connectGatewaySocket()
+        }
+    }
+
+    private var hasStoredPassword: Bool {
+        guard link.signIn == .password, let username = link.username, !username.isEmpty,
+              let bot = workspace?.bot,
+              let password = try? store.backendPassword(for: bot), !password.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private func reSignInWithStoredPassword() async throws -> Bool {
+        guard link.signIn == .password,
+              let username = link.username, !username.isEmpty,
+              let bot = workspace?.bot,
+              let password = try? store.backendPassword(for: bot), !password.isEmpty else {
+            return false
+        }
+        await client.allowRequests()
+        try await client.signIn(username: username, password: password)
+        ConnectionLog.logger.notice("bots: silent re-sign-in succeeded for \(username, privacy: .public)")
+        return true
     }
 
     private func handleConnectFailure(_ error: any Error) {
@@ -984,7 +1021,12 @@ final class BotRoster {
 
     /// Username and password sign-in (the dashboard's `basic` provider).
     func signIn(username: String, password: String) async throws {
+        await client.allowRequests()
         try await client.signIn(username: username, password: password)
+        if link.signIn != .password || link.username != username {
+            link = BackendLink(url: link.url, signIn: .password, username: username)
+        }
+        try? store.setBackendPassword(password, for: botID)
         await reconnectNow()
     }
 
@@ -1524,9 +1566,11 @@ final class BotRoster {
         guard !isTornDown else { return }
         workspace?.checkConnectionNow()
         // A rejected sign-in needs the person, not a retry loop: stop until something changes. An
-        // Automatic link reconnects once, since its token may have rotated, and a refusal of the
-        // token read again stops it there (`connect`).
-        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
+        // Automatic link reconnects once, since its token may have rotated, and a password link with
+        // a saved Keychain password gets one silent re-sign-in attempt; a refusal after that stops
+        // it there (`connect`).
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused,
+           link.signIn != .automatic, !hasStoredPassword {
             stopTrying(.refused)
             return
         }

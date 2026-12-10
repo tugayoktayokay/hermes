@@ -650,6 +650,21 @@ public struct BotStore: Sendable {
         try keychain.setString(String(decoding: data, as: UTF8.self), for: "\(bot.uuidString).backend")
     }
 
+    /// Optional backend password saved in Keychain so password-gated gateways can silently
+    /// re-sign-in and reconnect when cookies expire or the server restarts.
+    public func backendPassword(for bot: BotConfiguration) throws -> String? {
+        try check(bot)
+        return try secret("\(bot.id.uuidString).backendPassword")
+    }
+
+    public func setBackendPassword(_ password: String?, for bot: BotConfiguration.ID) throws {
+        guard let password, !password.isEmpty else {
+            try keychain.removeValue(for: "\(bot.uuidString).backendPassword")
+            return
+        }
+        try keychain.setString(password, for: "\(bot.uuidString).backendPassword")
+    }
+
     private final class Verified: Sendable {
         private let state = Mutex<[BotConfiguration.ID: Destinations]>([:])
 

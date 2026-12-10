@@ -313,6 +313,7 @@ final class AppModel {
     func addBot(
         name: String, baseURL: URL, apiKey: String, accent: BotAccent,
         backend: BackendLink? = nil, backendCredential: BackendCredential? = nil,
+        backendPassword: String? = nil,
         access: GatewayAccess? = nil, accessSecret: String? = nil, certificate identity: ClientIdentity? = nil,
         accessSession: AccessSession? = nil, startsSetup: Bool = true
     ) throws -> BotConfiguration {
@@ -332,6 +333,9 @@ final class AppModel {
         if let backendCredential {
             try store.setBackendCredential(backendCredential, for: bot.id)
         }
+        if let backendPassword, !backendPassword.isEmpty, backend?.signIn == .password {
+            try store.setBackendPassword(backendPassword, for: bot.id)
+        }
         var updated = bots
         updated.append(bot)
         do {
@@ -339,6 +343,8 @@ final class AppModel {
         } catch {
             try? store.save(bots)
             try? store.removeAPIKey(for: bot.id)
+            try? store.setBackendCredential(nil, for: bot.id)
+            try? store.setBackendPassword(nil, for: bot.id)
             releaseCertificate(access?.clientCertificate?.fingerprint)
             throw error
         }
@@ -366,6 +372,7 @@ final class AppModel {
     /// there, so it starts stopped instead of trying (`docs/setup.md` §4.1).
     func updateBot(
         _ bot: BotConfiguration, apiKey: String?, backendCredential: BackendCredential? = nil,
+        backendPassword: String? = nil,
         accessSecret: String? = nil, certificate identity: ClientIdentity? = nil,
         accessSession: SessionChange = .keep, editing original: BotConfiguration? = nil,
         botModeStop: BotModeStop? = nil
@@ -406,6 +413,12 @@ final class AppModel {
             } else if backendMoved {
                 try? store.setBackendCredential(nil, for: bot.id)
             }
+            if bot.backend?.signIn != .password || backendMoved {
+                try? store.setBackendPassword(nil, for: bot.id)
+            }
+            if let backendPassword, !backendPassword.isEmpty, bot.backend?.signIn == .password {
+                try store.setBackendPassword(backendPassword, for: bot.id)
+            }
             if bot.access?.method != .serviceToken {
                 try store.setAccessSecret(nil, for: bot.id)
             } else if let accessSecret {
@@ -439,6 +452,7 @@ final class AppModel {
         try store.save(updated)
         try? store.removeAPIKey(for: botID)
         try? store.setBackendCredential(nil, for: botID)
+        try? store.setBackendPassword(nil, for: botID)
         GatewayAccessRegistry.shared.forget(botID)
         // Its pages close before anything else touches the gateway's stores.
         workspaces[botID]?.closeWebViews()
