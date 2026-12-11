@@ -12,6 +12,11 @@ struct HermesV1WireTests {
         var mutates: [[String: JSONValue]] { sent.filter { $0.0 == "session.mutate" }.map(\.1) }
     }
 
+    private actor Revision {
+        var value = 3
+        func bump() { value += 1 }
+    }
+
     private func snapshot(revision: Int, generation: Int) -> JSONValue {
         .object(["session_id": .string("s1"), "revision": .number(Double(revision)),
                  "execution_generation": .number(Double(generation)), "subscription_id": .string("sub1")])
@@ -66,6 +71,44 @@ struct HermesV1WireTests {
             #expect(params["operation"]?.stringValue == "model")
         }
         #expect(sent.last?["payload"]?["confirm"]?.stringValue == "tok")
+    }
+
+    @Test("Compact and Switch: compress first, then the pick on fresh fences, without the old confirm token")
+    func compactThenModel() async throws {
+        let calls = Calls()
+        let revision = Revision()
+        let mutation = SessionMutation(profile: nil) { method, params in
+            await calls.add(method, params)
+            guard method == "session.mutate" else { return snapshot(revision: await revision.value, generation: 1) }
+            if params["operation"]?.stringValue == "compress" {
+                await revision.bump()
+                return .object(["target_session_id": .string("seg2"), "previous_target_session_id": .string("seg1"),
+                                "summary": .object(["headline": .string("Compressed: 300 → 4 messages")])])
+            }
+            return .object(["model": .string("claude-opus-5-5")])
+        }
+        let (compaction, result) = try await mutation.compactThenApply(
+            sessionID: "s1", operation: "model",
+            payload: ["model": .string("claude-opus-5-5"), "provider": .string("anthropic")])
+        #expect(compaction.applied)
+        #expect(compaction.targetSessionID == "seg2")
+        #expect(compaction.headline == "Compressed: 300 → 4 messages")
+        #expect(result["model"]?.stringValue == "claude-opus-5-5")
+        let sent = await calls.mutates
+        #expect(sent.map { $0["operation"]?.stringValue } == ["compress", "model"])
+        #expect(sent[0]["payload"] == .object([:]))
+        // The pick reads the revision the compaction left, not the one before it.
+        #expect(sent[0]["expected_revision"]?.truncatedIntValue == 3)
+        #expect(sent[1]["expected_revision"]?.truncatedIntValue == 4)
+        #expect(sent[1]["payload"]?["confirm"] == nil)
+    }
+
+    @Test("A held pick names its guards; only context_cache offers compaction; a noop compress is not applied")
+    func guardKindsAndNoop() throws {
+        let held = try #require(JSONValue.parse(#"{"status":"confirmation_required","confirm_required":true,"confirm":"t","warnings":[{"kind":"context_cache","title":"Large Context Switch Warning","message":"m"},{"kind":"cost","title":"c","message":"m"}]}"#))
+        #expect(SessionMutation.guardKinds(held) == ["context_cache", "cost"])
+        #expect(SessionMutation.guardKinds(.object([:])).isEmpty)
+        #expect(!SessionMutation.Compaction(result: .object(["status": .string("noop")])).applied)
     }
 
     @Test("A change that lost a race goes once more with the fresh fences and the same request id")

@@ -243,13 +243,17 @@ struct ChatScreen: View {
         .task(id: "\(ObjectIdentifier(conversation).hashValue)-\(usesInspectorPanel)") {
             conversation.inspector.showsAsPanel = usesInspectorPanel
         }
-        // Hermes asks before switching to an expensive model (`config.set` → `confirm_required`).
+        // Hermes asks before switching to an expensive model, or away from a large cached context
+        // (`session.mutate` → `confirmation_required`); for the latter it can compact first.
         .alert(
             String(localized: "Switch to \(ModelNames.display(conversation.modelConfirmation?.selection.model ?? ""))?"),
             isPresented: Binding(get: { conversation.modelConfirmation != nil }, set: { if !$0 { conversation.modelConfirmation = nil } }),
             presenting: conversation.modelConfirmation
         ) { confirmation in
-            Button(String(localized: "Switch")) { conversation.confirmModel(confirmation) }
+            if confirmation.canCompact {
+                Button(String(localized: "Compact and Switch")) { conversation.compactAndSwitch(confirmation) }
+            }
+            Button(confirmation.canCompact ? String(localized: "Switch Anyway") : String(localized: "Switch")) { conversation.confirmModel(confirmation) }
             Button(String(localized: "Keep Current Model"), role: .cancel) {}
         } message: { confirmation in
             Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)

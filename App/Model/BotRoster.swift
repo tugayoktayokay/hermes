@@ -1646,11 +1646,12 @@ final class BotRoster {
     /// Changes to a stored chat (branch, rewind, move) when the socket's gateway has the session
     /// authority, which takes them only as `session.mutate`; nil for an older gateway, which keeps
     /// its one-call methods (`SessionMutation`).
-    func sessionMutation(profile: String?) async throws -> SessionMutation? {
+    /// `timeout` bounds each call: a compaction summarises the whole chat with a model.
+    func sessionMutation(profile: String?, timeout: Duration = .seconds(60)) async throws -> SessionMutation? {
         guard try await sessionAuthority() else { return nil }
         return SessionMutation(profile: profile) { [weak self] method, params in
             guard let self else { throw GatewaySocket.Failure.notConnected }
-            return try await self.request(method, params)
+            return try await self.request(method, params, timeout: timeout)
         }
     }
 

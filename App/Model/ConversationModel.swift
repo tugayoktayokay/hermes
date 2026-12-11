@@ -368,6 +368,9 @@ final class ConversationModel: Identifiable {
         /// The session authority's `confirm` token, bound to this exact switch; sent back in the
         /// `session.mutate` payload to apply it. Nil on an older gateway (`confirm_expensive_model`).
         var token: String? = nil
+        /// Hermes held the pick back (also) for the chat's size (`context_cache`): compacting first
+        /// makes the new model read a summary, not the whole history.
+        var canCompact = false
         var id: String { selection.model + "|" + selection.provider }
     }
 
@@ -6239,7 +6242,8 @@ extension ConversationModel {
                     // the chat had, and the person decides about the new one.
                     let message = result?["confirm_message"]?.stringValue ?? result?["warning"]?.stringValue ?? ""
                     modelConfirmation = ModelConfirmation(selection: model, message: message,
-                                                          token: result?["confirm"]?.stringValue)
+                                                          token: result?["confirm"]?.stringValue,
+                                                          canCompact: result.map { SessionMutation.guardKinds($0).contains("context_cache") } ?? false)
                     self.model = previous?.model
                     applied.model = previous?.model
                 }
@@ -6336,7 +6340,8 @@ extension ConversationModel {
                         modelConfirmation = ModelConfirmation(
                             selection: confirmation.selection,
                             message: result["confirm_message"]?.stringValue ?? confirmation.message,
-                            token: result["confirm"]?.stringValue)
+                            token: result["confirm"]?.stringValue,
+                            canCompact: SessionMutation.guardKinds(result).contains("context_cache"))
                         return
                     }
                 } else {
@@ -6351,6 +6356,53 @@ extension ConversationModel {
             } catch {
                 // The next message asks again; say why this one didn't switch (`docs/errors.md` §15.2).
                 showBanner(Problem.runSettingNotApplied(confirmation.selection.shortName, cause: problem(error, .backend)).withoutButtons)
+            }
+        }
+    }
+
+    /// The person chose to compact before switching (a pick Hermes held back for the chat's size):
+    /// the chat is summarised on its current model, where the history is cached, then the pick goes
+    /// on the small context. Another guard (cost, data policy) still asks after the compaction.
+    func compactAndSwitch(_ confirmation: ModelConfirmation) {
+        modelConfirmation = nil
+        guard let runtime = runtimeSessionID, let roster = gatewayRoster else { return }
+        let name = ModelNames.display(confirmation.selection.model)
+        let entry = CommandEntry(name: "compress", argument: nil,
+                                 outcome: .running(String(localized: "Compacting before switching to \(name)…")))
+        appendLocal(.command(entry))
+        Task {
+            do {
+                guard let mutation = try await roster.sessionMutation(profile: gatewayProfile, timeout: .seconds(300)) else {
+                    // An older gateway has no revision-fenced compaction to chain: switch as asked.
+                    removeLocal(entry.id)
+                    confirmModel(confirmation)
+                    return
+                }
+                let (compaction, result) = try await mutation.compactThenApply(
+                    sessionID: runtime, operation: "model",
+                    payload: ["model": .string(confirmation.selection.model), "provider": .string(confirmation.selection.provider)])
+                if let target = compaction.targetSessionID { adoptSessionID(target) }
+                let headline = compaction.headline ?? String(localized: "Compacted the conversation.")
+                if result["confirm_required"]?.boolValue == true {
+                    // Compacted, but another guard still asks (an expensive model): its own question.
+                    model = appliedRunSettings?.model
+                    updateCommand(entry.id) { $0.outcome = .note(headline) }
+                    modelConfirmation = ModelConfirmation(
+                        selection: confirmation.selection,
+                        message: result["confirm_message"]?.stringValue ?? confirmation.message,
+                        token: result["confirm"]?.stringValue,
+                        canCompact: false)
+                } else {
+                    model = confirmation.selection
+                    appliedRunSettings = RunSettings(model: confirmation.selection, effort: appliedRunSettings?.effort)
+                    modelFollow.sent(confirmation.selection)
+                    updateCommand(entry.id) { $0.outcome = .note("\(headline) " + String(localized: "Switched to \(name).")) }
+                }
+                if compaction.applied { reload(attaching: false) }
+            } catch {
+                // The chat keeps its model; the card says what stopped it (`docs/errors.md` §8.6 list.compact).
+                model = appliedRunSettings?.model
+                updateCommand(entry.id) { $0.outcome = .failed(.compactFailed(cause: problem(error, .backend)).withoutButtons) }
             }
         }
     }

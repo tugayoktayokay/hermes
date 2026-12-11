@@ -49,6 +49,7 @@ public struct SessionMutation: Sendable {
             case "session_busy":
                 switch operation {
                 case "workspace": "Hermes is still writing a reply in this chat. Move it when the reply is done."
+                case "compress": "Hermes is still writing a reply in this chat. Compact it when the reply is done."
                 case "rewind": "Hermes is still writing a reply in this chat. Try again when it's done."
                 default: "Hermes is still writing a reply in this chat. Branch it when the reply is done."
                 }
@@ -98,6 +99,37 @@ public struct SessionMutation: Sendable {
                 throw Self.refusal(error, operation: operation)
             }
         }
+    }
+
+    /// What a committed `compress` left: the summary's headline and the segment the chat continues
+    /// in (`target_session_id`). A compress that removed nothing answers `status: noop`.
+    public struct Compaction: Sendable, Equatable {
+        public var applied: Bool
+        public var headline: String?
+        public var targetSessionID: String?
+
+        public init(result: JSONValue) {
+            applied = result["status"]?.stringValue != "noop"
+            headline = result["summary"]?["headline"]?.stringValue
+            targetSessionID = result["target_session_id"]?.stringValue
+        }
+    }
+
+    /// Compacts the chat (`operation=compress`, the whole history), then applies `operation` on the
+    /// smaller context. Each step reads fresh fences, since the compaction moves the revision.
+    /// `payload` must not carry a `confirm` token from before: it is bound to the old revision.
+    public func compactThenApply(sessionID: String, operation: String,
+                                 payload: [String: JSONValue]) async throws -> (compaction: Compaction, result: JSONValue) {
+        let compacted = try await apply(sessionID: sessionID, operation: "compress", payload: [:])
+        let result = try await apply(sessionID: sessionID, operation: operation, payload: payload)
+        return (Compaction(result: compacted), result)
+    }
+
+    /// The selection guards that held a model pick back (`confirmation_required`'s
+    /// `warnings[].kind`: `cost`, `data_policy`, `context_cache`).
+    public static func guardKinds(_ result: JSONValue) -> Set<String> {
+        guard case .array(let warnings)? = result["warnings"] else { return [] }
+        return Set(warnings.compactMap { $0["kind"]?.stringValue })
     }
 
     /// `session.mutate`'s params: exactly the fields its contract takes, plus the Bot's profile,
