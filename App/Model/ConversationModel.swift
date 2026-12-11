@@ -4700,10 +4700,17 @@ final class ConversationModel: Identifiable {
             sessionID = newID
         }
         if case .failed(let message) = finished.turn.state {
-            turnError = TurnFailure(
-                message: message, canRetry: failureIsRetryable,
-                problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable),
-                turnID: finished.turn.id, provider: finished.turn.providerProblem)
+            // A chat whose model connection is gone fails every turn the same way: New Chat, never
+            // Try Again or a key (`refuse.launchKeyGone`).
+            if failureProblem == nil, let gone = Problem.launchCredentialsGone(inTurnText: message)
+                ?? Problem.launchCredentialsGone(inTurnText: finished.turn.answer) {
+                turnError = TurnFailure(message: message, canRetry: false, problem: gone, turnID: finished.turn.id)
+            } else {
+                turnError = TurnFailure(
+                    message: message, canRetry: failureIsRetryable,
+                    problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable),
+                    turnID: finished.turn.id, provider: finished.turn.providerProblem)
+            }
         }
         failureProblem = nil
         let stoppedByUser = wasStopping || finished.turn.state == .stopped
@@ -5204,6 +5211,14 @@ final class ConversationModel: Identifiable {
         chat.draft = message.text
         chat.attachments = message.images
         chat.files = message.files
+    }
+
+    /// New Chat, from a chat Hermes can't run any more (`refuse.launchKeyGone`): a fresh chat on
+    /// the gateway's current settings; the draft stays here.
+    func startFreshChat() {
+        guard let workspace else { return }
+        banner = nil
+        workspace.startNewChat()
     }
 
     // MARK: - Control
@@ -6279,8 +6294,16 @@ extension ConversationModel {
         appliedRunSettings = applied
         modelFollow.sent(applied.model)
         if let first = notApplied.first {
-            showBanner(Problem.runSettingNotApplied(first.setting, cause: problem(first.error, .backend)).withoutButtons)
+            showBanner(settingNotAppliedBanner(first.setting, error: first.error))
         }
+    }
+
+    /// A model or reasoning switch the gateway didn't take. A chat whose model connection is gone
+    /// (`refuse.launchKeyGone`) says so with New Chat: no switch can ever go through there.
+    private func settingNotAppliedBanner(_ setting: String, error: any Error) -> Problem {
+        let cause = problem(error, .backend)
+        if cause.id == "refuse.launchKeyGone" { return cause }
+        return Problem.runSettingNotApplied(setting, cause: cause).withoutButtons
     }
 
     /// The person picked the chat's model on this device: it wins over another device's pick for
@@ -6355,7 +6378,7 @@ extension ConversationModel {
                 modelFollow.sent(confirmation.selection)
             } catch {
                 // The next message asks again; say why this one didn't switch (`docs/errors.md` §15.2).
-                showBanner(Problem.runSettingNotApplied(confirmation.selection.shortName, cause: problem(error, .backend)).withoutButtons)
+                showBanner(settingNotAppliedBanner(confirmation.selection.shortName, error: error))
             }
         }
     }

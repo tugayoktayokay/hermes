@@ -39,7 +39,7 @@ public struct Problem: Sendable, Equatable {
         case importCertificate, replaceCertificate, update, scanCode, copySteps, copyDetails
         case learnMore(WebPage)
         case install, turnOn
-        case reload, sendAgain, stopAgain, newChatWithMessage, setUpBotMode, addKey, chooseProvider
+        case reload, sendAgain, stopAgain, newChatWithMessage, newChat, setUpBotMode, addKey, chooseProvider
         /// The Mac app's own update check (Sparkle), for a fix only a newer app has.
         case checkForUpdates
 
@@ -67,6 +67,7 @@ public struct Problem: Sendable, Equatable {
             case .sendAgain: String(localized: "Send Again")
             case .stopAgain: String(localized: "Stop Again")
             case .newChatWithMessage: String(localized: "New Chat with This Message")
+            case .newChat: String(localized: "New Chat")
             case .setUpBotMode: String(localized: "Set Up Bot Mode…")
             case .addKey: String(localized: "Add Key…")
             case .chooseProvider: String(localized: "Choose a Provider…")

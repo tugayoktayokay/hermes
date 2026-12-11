@@ -208,4 +208,41 @@ struct ProblemChatTests {
         let broken = Problem.of(FileRefusal(name: "notes.csv", reason: .damaged, message: "invalid data_url payload"))
         #expect(broken.actions == [.tryAgain])
     }
+
+    // MARK: A chat whose model connection is gone (refuse.launchKeyGone)
+
+    @Test func aRefusedSwitchOnAChatWithoutItsKeyOffersNewChat() {
+        let error = GatewayRPCError(code: 4001, message: "launch_credentials_unavailable", data: .object([
+            "reason": .string("launch_credentials_unavailable"), "field": .string("custom_providers.1.api_key"),
+            "detail": .string("removed from config.yaml since this session started"),
+        ]))
+        let problem = Problem.chat(error, in: Self.gateway)
+        #expect(problem.id == "refuse.launchKeyGone")
+        #expect(problem.headline == "This chat's model connection is gone")
+        #expect(problem.actions == [.newChat, .copyDetails])
+        #expect(problem.buttons.primary == .newChat)
+        #expect(problem.fix.last == "Hermes named custom_providers.1.api_key: removed from config.yaml since this session started.")
+        #expect(problem.cause?.contains("no explanation") == false)
+    }
+
+    @Test func aSessionMutationRefusalForTheKeyIsTheSameRow() {
+        let refusal = SessionMutation.Refusal(operation: "model", reason: "launch_credentials_unavailable", message: "launch_credentials_unavailable")
+        #expect(Problem.chat(refusal, in: Self.gateway).id == "refuse.launchKeyGone")
+        let busy = SessionMutation.Refusal(operation: "model", reason: "session_busy", message: "session_busy")
+        #expect(Problem.chat(busy, in: Self.gateway).id != "refuse.launchKeyGone")
+    }
+
+    @Test func aTurnHermesEndedForTheKeyReadsItsFieldFromTheWords() {
+        let text = """
+        ⚠️ This chat can't use the API key it was started with any more.
+
+        Details: launch_credentials_unavailable (custom_providers.1.api_key: removed from config.yaml since this session started)
+        """
+        let problem = Problem.launchCredentialsGone(inTurnText: text)
+        #expect(problem?.id == "refuse.launchKeyGone")
+        #expect(problem?.fix.last == "Hermes named custom_providers.1.api_key: removed from config.yaml since this session started.")
+        #expect(Problem.launchCredentialsGone(inTurnText: "Details: launch_credentials_unavailable")?.fix.count == 1)
+        #expect(Problem.launchCredentialsGone(inTurnText: "The reply was cut short.") == nil)
+        #expect(Problem.launchCredentialsGone(inTurnText: nil) == nil)
+    }
 }

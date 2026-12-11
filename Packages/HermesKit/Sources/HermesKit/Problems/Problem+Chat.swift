@@ -16,10 +16,48 @@ extension Problem {
         case let error as FileRefusal: return fileRefused(error)
         case let error as HermesError where error.isRefusal: return refusal(error, in: context)
         case let error as GatewayRPCError:
+            if error.code == 4001, error.refusalReason == launchCredentialsCode {
+                return launchCredentialsGone(
+                    field: error.data?["field"]?.stringValue, detail: error.data?["detail"]?.stringValue)
+            }
             if let sent = SendRefusal(error) { return Self.refusal(sent) }
             return of(error, in: context)
+        case let error as SessionMutation.Refusal where error.reason == launchCredentialsCode:
+            return launchCredentialsGone(field: nil, detail: nil)
         default: return of(error, in: context)
         }
+    }
+
+    /// Hermes's code for a chat whose own model route lost its key (`launch_credentials_unavailable`).
+    public static let launchCredentialsCode = "launch_credentials_unavailable"
+
+    /// `refuse.launchKeyGone`: the chat's model route (its provider entry or key in config.yaml)
+    /// changed or went away after the chat started. Hermes freezes a chat's route and never moves it
+    /// to another key, so it runs no turn and takes no model switch there; only a new chat helps.
+    public static func launchCredentialsGone(field: String?, detail: String?) -> Problem {
+        let named = field.map { field in detail.map { "\(field): \($0)" } ?? field }
+        return Problem(
+            "refuse.launchKeyGone", .chat, "§8.3",
+            headline: String(localized: "This chat's model connection is gone"),
+            cause: String(localized: "The provider or key this chat started with was removed or changed in Hermes's config.yaml. Hermes never moves an open chat to another key, so this chat can't reply or switch models."),
+            fix: [String(localized: "Start a new chat: it uses the gateway's current settings. This chat stays readable.")]
+                + (named.map { [String(localized: "Hermes named \($0).")] } ?? []),
+            actions: [.newChat, .copyDetails],
+            detail: Detail(domain: "Hermes", code: 4001, method: launchCredentialsCode),
+            status: String(localized: "New chat needed"))
+    }
+
+    /// The same row for a turn Hermes ended with that refusal: its words name the code
+    /// (`Details: launch_credentials_unavailable (field: detail)`).
+    public static func launchCredentialsGone(inTurnText text: String?) -> Problem? {
+        guard let text, let range = text.range(of: launchCredentialsCode) else { return nil }
+        let rest = text[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard rest.hasPrefix("("), let close = rest.firstIndex(of: ")") else {
+            return launchCredentialsGone(field: nil, detail: nil)
+        }
+        let inner = rest[rest.index(after: rest.startIndex)..<close]
+        let parts = inner.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        return launchCredentialsGone(field: parts.first, detail: parts.count > 1 ? parts[1] : nil)
     }
 
     /// A file that isn't text, over the API server, without Bot Mode.

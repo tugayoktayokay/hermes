@@ -23,6 +23,7 @@ extension ConversationModel {
         case .stopAgain: stop()
         case .sendAgain: retryLastMessage()
         case .newChatWithMessage: moveDraftToNewChat()
+        case .newChat: startFreshChat()
         // The gateway's editor holds its address, key, sign-in, access and certificate.
         case .setUpBotMode, .editGateway, .editBackend, .editSignIn, .signIn, .access, .importCertificate,
              .replaceCertificate:
