@@ -365,6 +365,9 @@ final class ConversationModel: Identifiable {
     struct ModelConfirmation: Identifiable, Equatable {
         let selection: ModelSelection
         let message: String
+        /// The session authority's `confirm` token, bound to this exact switch; sent back in the
+        /// `session.mutate` payload to apply it. Nil on an older gateway (`confirm_expensive_model`).
+        var token: String? = nil
         var id: String { selection.model + "|" + selection.provider }
     }
 
@@ -6235,7 +6238,8 @@ extension ConversationModel {
                     // Hermes held the switch back (an expensive model): this message goes with the model
                     // the chat had, and the person decides about the new one.
                     let message = result?["confirm_message"]?.stringValue ?? result?["warning"]?.stringValue ?? ""
-                    modelConfirmation = ModelConfirmation(selection: model, message: message)
+                    modelConfirmation = ModelConfirmation(selection: model, message: message,
+                                                          token: result?["confirm"]?.stringValue)
                     self.model = previous?.model
                     applied.model = previous?.model
                 }
@@ -6317,11 +6321,31 @@ extension ConversationModel {
         guard let runtime = runtimeSessionID, let roster = gatewayRoster else { return }
         Task {
             do {
-                _ = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
-                    "confirm_expensive_model": .bool(true),
-                ])
+                // The session authority refuses `config.set key=model`; the confirmed pick goes as
+                // `session.mutate` operation=model with the `confirm` token Hermes asked with.
+                if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+                    var payload: [String: JSONValue] = [
+                        "model": .string(confirmation.selection.model),
+                        "provider": .string(confirmation.selection.provider),
+                    ]
+                    if let token = confirmation.token { payload["confirm"] = .string(token) }
+                    let result = try await mutation.apply(sessionID: runtime, operation: "model", payload: payload)
+                    if result["confirm_required"]?.boolValue == true {
+                        // The token went stale (another switch or a settled turn): ask once more.
+                        model = appliedRunSettings?.model
+                        modelConfirmation = ModelConfirmation(
+                            selection: confirmation.selection,
+                            message: result["confirm_message"]?.stringValue ?? confirmation.message,
+                            token: result["confirm"]?.stringValue)
+                        return
+                    }
+                } else {
+                    _ = try await roster.request("config.set", [
+                        "session_id": .string(runtime), "key": .string("model"),
+                        "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
+                        "confirm_expensive_model": .bool(true),
+                    ])
+                }
                 appliedRunSettings = RunSettings(model: confirmation.selection, effort: appliedRunSettings?.effort)
                 modelFollow.sent(confirmation.selection)
             } catch {
