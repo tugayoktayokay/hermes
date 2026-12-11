@@ -6214,10 +6214,19 @@ extension ConversationModel {
             if let model {
                 var result: JSONValue?
                 do {
-                    result = try await roster.request("config.set", [
-                        "session_id": .string(runtime), "key": .string("model"),
-                        "value": .string("\(model.model) --provider \(model.provider)"),
-                    ])
+                    // A gateway with the session authority takes a model pick only as
+                    // `session.mutate` operation=model (revision-fenced); it refuses
+                    // `config.set key=model` with `use_session_mutation_model`.
+                    if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+                        result = try await mutation.apply(
+                            sessionID: runtime, operation: "model",
+                            payload: ["model": .string(model.model), "provider": .string(model.provider)])
+                    } else {
+                        result = try await roster.request("config.set", [
+                            "session_id": .string(runtime), "key": .string("model"),
+                            "value": .string("\(model.model) --provider \(model.provider)"),
+                        ])
+                    }
                 } catch {
                     notApplied.append((model.shortName, error))
                     applied.model = previous?.model
@@ -6233,10 +6242,16 @@ extension ConversationModel {
             } else if previous?.model != nil {
                 // User switched back to "Gateway default": reset the session's model override.
                 do {
-                    _ = try await roster.request("config.set", [
-                        "session_id": .string(runtime), "key": .string("model"),
-                        "value": .string("reset"),
-                    ])
+                    // `gateway default` is `/model reset` on the wire: payload model "reset".
+                    if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+                        _ = try await mutation.apply(sessionID: runtime, operation: "model",
+                                                     payload: ["model": .string("reset")])
+                    } else {
+                        _ = try await roster.request("config.set", [
+                            "session_id": .string(runtime), "key": .string("model"),
+                            "value": .string("reset"),
+                        ])
+                    }
                 } catch {
                     notApplied.append((String(localized: "gateway default model"), error))
                     applied.model = previous?.model
