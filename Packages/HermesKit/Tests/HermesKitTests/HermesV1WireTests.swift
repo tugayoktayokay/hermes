@@ -39,6 +39,35 @@ struct HermesV1WireTests {
         #expect(params["profile"]?.stringValue == "ops")
     }
 
+    @Test("A model pick and its confirmation go as operation=model with the payload keys the authority admits")
+    func modelPickConfirmPayload() async throws {
+        let calls = Calls()
+        let mutation = SessionMutation(profile: nil) { method, params in
+            await calls.add(method, params)
+            guard method == "session.mutate" else { return snapshot(revision: 3, generation: 1) }
+            return params["payload"]?["confirm"]?.stringValue == "tok"
+                ? .object(["model": .string("claude-opus-5-5")])
+                : .object(["status": .string("confirmation_required"), "confirm_required": .bool(true), "confirm": .string("tok")])
+        }
+        let held = try await mutation.apply(sessionID: "s1", operation: "model",
+                                            payload: ["model": .string("claude-opus-5-5"), "provider": .string("anthropic")])
+        #expect(held["confirm_required"]?.boolValue == true)
+        let token = try #require(held["confirm"]?.stringValue)
+        let applied = try await mutation.apply(sessionID: "s1", operation: "model",
+                                               payload: ["model": .string("claude-opus-5-5"), "provider": .string("anthropic"),
+                                                         "confirm": .string(token)])
+        #expect(applied["model"]?.stringValue == "claude-opus-5-5")
+        let sent = await calls.mutates
+        #expect(sent.count == 2)
+        // persistence/authority/runtime.py: a model payload admits only model, provider, confirm, reasoning.
+        for params in sent {
+            guard case .object(let payload)? = params["payload"] else { Issue.record("payload not an object"); continue }
+            #expect(Set(payload.keys).isSubset(of: ["model", "provider", "confirm", "reasoning"]))
+            #expect(params["operation"]?.stringValue == "model")
+        }
+        #expect(sent.last?["payload"]?["confirm"]?.stringValue == "tok")
+    }
+
     @Test("A change that lost a race goes once more with the fresh fences and the same request id")
     func mutateRetriesOnce() async throws {
         let calls = Calls()
