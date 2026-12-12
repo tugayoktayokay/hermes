@@ -289,6 +289,15 @@ final class BotWorkspace: Identifiable {
         navigation.show()
     }
 
+    /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the Bot's chat,
+    /// ready to type in.
+    func messageBot(_ profile: String) {
+        guard let roster else { return }
+        sidebarMode = .bots
+        pick(.bot(profile))
+        composerFocusRequest = roster.conversation(for: profile).id
+    }
+
     /// What the window opens on: restored from when it last closed, before the gateway answers.
     /// An iPhone that was back on the list keeps the item selected under it, unpushed.
     func openAtLaunch(_ item: SidebarItem, pushed: Bool = true) {
@@ -364,6 +373,9 @@ final class BotWorkspace: Identifiable {
     @ObservationIgnored var voiceModeRequested = false
     /// Bumped by Chat → Talk (⌥⌘V): the open chat starts or ends a call.
     var voiceToggleRequests = 0
+    /// The chat whose composer takes focus once it's on screen (a "Message <Bot>" quick action):
+    /// that chat's conversation id, cleared when it has.
+    var composerFocusRequest: UUID?
     /// This gateway's projects (Bot Mode backends only).
     private(set) var projects: ProjectsModel!
     @ObservationIgnored private var pinStore: InspectorPins?
@@ -555,8 +567,9 @@ final class BotWorkspace: Identifiable {
     private(set) var preferredEffort: ReasoningEffort?
 
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
-    @ObservationIgnored private var conversationLRU: [String] = []
-    private static let maxCachedConversations = 12
+    /// The chats opened through `conversation(forKey:)`, least recently used first: the ones that
+    /// go when there are too many (`docs/chat.md` §3c).
+    @ObservationIgnored private var recentChats: [String] = []
     /// Chats with the person's own turn running (`ownTurnChanged`, `ownTurnCutOff`).
     @ObservationIgnored private var ownTurns = BusySignal.OwnTurns<ConversationModel>()
     @ObservationIgnored private var titleRefreshTasks: [String: Task<Void, Never>] = [:]
@@ -640,7 +653,7 @@ final class BotWorkspace: Identifiable {
         client = (apiKey?.isEmpty ?? true) ? nil : HermesClient(baseURL: bot.baseURL, apiKey: apiKey ?? "")
         conversations.values.forEach { $0.cancelAll() }
         conversations = [:]
-        conversationLRU.removeAll()
+        recentChats = []
         closeSelection()
         draft = ConversationModel(workspace: self)
         hasFetchedSessions = false
@@ -721,7 +734,7 @@ final class BotWorkspace: Identifiable {
 
     func conversation(forKey key: String) -> ConversationModel {
         if let existing = conversations[key] {
-            touchConversationLRU(key)
+            if recentChats.last != key { recentChats = ConversationCacheEviction.touching(key, in: recentChats) }
             return existing
         }
         // A waiting chat that's gone (sent, or deleted) has no chat to load under its key.
@@ -729,44 +742,32 @@ final class BotWorkspace: Identifiable {
         let session = allSessions.first { $0.stableID == key } ?? HermesSession(id: key)
         let conversation = ConversationModel(workspace: self, session: session)
         conversations[key] = conversation
-        touchConversationLRU(key)
-        evictInactiveConversationsIfNeeded(keeping: key)
+        keepRecent(key)
         return conversation
     }
 
-    private func touchConversationLRU(_ key: String) {
-        if let index = conversationLRU.firstIndex(of: key) {
-            conversationLRU.remove(at: index)
+    /// Opening a chat lets the least recently used ones go past a dozen, so memory stays bounded
+    /// however many chats a session opens (`docs/chat.md` §3c). The chat being opened, the one
+    /// shown and the last one shown stay, and so does any chat with something under way
+    /// (`ConversationModel.canEvictFromCache`); one that goes loads again from Hermes when it's
+    /// opened.
+    private func keepRecent(_ key: String) {
+        recentChats = ConversationCacheEviction.touching(key, in: recentChats.filter { conversations[$0] != nil })
+        var pinned: Set<String> = [key]
+        if case .session(let shown)? = selection { pinned.insert(shown) }
+        if let lastChatKey { pinned.insert(lastChatKey) }
+        let victims = ConversationCacheEviction.victims(
+            order: recentChats, capacity: ConversationCacheEviction.defaultCapacity, pinned: pinned
+        ) { key in
+            !WaitingChat.isKey(key) && conversations[key]?.canEvictFromCache == true
         }
-        conversationLRU.append(key)
-    }
-
-    private func evictInactiveConversationsIfNeeded(keeping protectedKey: String) {
-        guard conversations.count > Self.maxCachedConversations else { return }
-        let activeKey: String? = if case .session(let k)? = selection { k } else { nil }
-        var index = 0
-        while conversations.count > Self.maxCachedConversations, index < conversationLRU.count {
-            let candidateKey = conversationLRU[index]
-            if candidateKey == protectedKey
-                || candidateKey == activeKey
-                || candidateKey == lastChatKey
-                || WaitingChat.isKey(candidateKey)
-            {
-                index += 1
-                continue
-            }
-            guard let model = conversations[candidateKey] else {
-                conversationLRU.remove(at: index)
-                continue
-            }
-            guard model.canEvictFromCache else {
-                index += 1
-                continue
-            }
-            model.cancelAll()
-            conversations.removeValue(forKey: candidateKey)
-            conversationLRU.remove(at: index)
+        guard !victims.isEmpty else { return }
+        for victim in victims {
+            conversations[victim]?.cancelAll()
+            conversations[victim] = nil
         }
+        let gone = Set(victims)
+        recentChats.removeAll { gone.contains($0) }
     }
 
     /// The chats to keep current while the app is away: the one on screen, the Bots' own chats and
@@ -1023,9 +1024,7 @@ final class BotWorkspace: Identifiable {
         }
         conversations = conversations.filter { !WaitingChat.isKey($0.key) || $0.value !== conversation }
         conversations[session.stableID] = conversation
-        conversationLRU.removeAll { conversations[$0] == nil }
-        touchConversationLRU(session.stableID)
-        evictInactiveConversationsIfNeeded(keeping: session.stableID)
+        keepRecent(session.stableID)
         // Filed under its session now: the background list no longer needs to hold it.
         backgroundChats.removeAll { $0 === conversation }
         if !allSessions.contains(where: { $0.stableID == session.stableID }) {

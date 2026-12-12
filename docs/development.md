@@ -254,6 +254,17 @@ command box (docs/quick-actions.md §1), so the box caps its height and scrolls.
 the message (say "approve elsewhere legacy") the events are an older gateway's:
 `approval.responded` after this device's answer, and nothing when another device answers.
 
+"approve" with a photo (`-HERMES_PASTEBOARD image:<path> -HERMES_DRAFT approve`, then ⌘V in the
+composer and Send: `-HERMES_ATTACH` at launch can come before the gateway says the chat takes
+pictures) asks on the chat's session stream, as Hermes 1.0.0 does: the lean prompt (`run_id`,
+`request_id`, `choices`, `timeout_s`, no generation), answered with `POST /v1/runs/{id}/approval`
+and `{choice, request_id}`, refused as Hermes refuses it (400 `invalid_approval_choice`, 409
+`approval_not_pending` and, once the run is over, `approval_not_active`); unanswered, it's denied
+after 300 s. "approve unnamed" leaves the run off `run.started`, so the turn never learns it and the
+answer goes to the run the approval names; "approve unnamed nowhere" leaves it off the approval too,
+which Hermes 1.0.0 never does, so the app can only say it can't answer (docs/errors.md §8.4
+`approve.noRun`).
+
 "clarify" asks a question mid-turn as Hermes does over the API server: a running clarify step, the
 prompt in the run's `pending_controls` and a `clarify.request` on its events, then
 `clarify.settled` when it stops waiting, and the reply says what was picked. "clarify quiet" lists
@@ -441,6 +452,10 @@ right token, a passing hiccup, and `{"refuse": true}` refuses every token from t
 backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
 each start page read and each refused call by path, never the token, so a refusal's cost can be
 counted ([setup.md](setup.md) §4.1).
+`POST /api/mock/profile-gone {"profile": "researcher"}` on the backend mock takes a Bot off
+`profiles.list`, as `hermes profile delete` on the host would, and `"gone": false` puts it back:
+`BotQuickActionUITests` uses it for a Home Screen shortcut to a deleted Bot
+([bots-groups-skills.md](bots-groups-skills.md) §1.1).
 `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
 it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
 until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the
@@ -573,7 +588,14 @@ next answer with `{"reason": …}` (`invalid_params` by default) while its promp
 (it implies `--session-authority` and reports version 1.0.0). `--cold-start SECONDS` (with
 `--session-relay`) plays a backend whose gateway is still starting: for that long `/api/status`
 says `session_relay.state` `starting` and a new socket waits before `gateway.ready`, as Hermes 1.0
-waits up to 60 s for its gateway. A request in a shape the relay
+waits up to 60 s for its gateway. `--relay-state unavailable|starting|local` (with
+`--relay-reason <code>`) starts it with its gateway stopped, starting or replaced by the backend
+itself, and `POST /api/mock/relay {"state", "reason", "close"}` changes that while it runs (`{}` is
+ready; `close: true` also closes open sockets): while unavailable or starting, a new socket is
+closed with 4513 and `gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25,
+errors.md §7.5). `--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets
+`/api/status.active_agents` (`null` counts the turns running), which the restart warning reads.
+The log numbers each `/api/status` read and says each 4513 refusal. A request in a shape the relay
 rewrites (`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`,
 `fast`, `close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`,
 a `prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says
@@ -846,6 +868,25 @@ as on Hermes 1.0: it needs the card's `member_id` and `execution_generation`, re
 task with the next generation. Without it, the mock plays 0.23.4 and needs only `task_id`
 ([bots-groups-skills.md](bots-groups-skills.md) §2).
 
+Hermes 1.0's group chat methods (`groups.members.update`, `groups.discard`, `bot_delivery.list`)
+answer only with `--session-relay`; without it they're -32601 "unknown method" and
+`groups.capabilities` lists none of them, like an older Hermes. With it, in a group chat:
+
+- "lost" leaves the first member's turn with an unknown outcome and offers Discard alone;
+  "elsewhere" offers Retry and Discard; "not ours" offers both and refuses Discard with 4127, so
+  the tray falls back to Retry. Each waits until the attempt is answered, or Stop.
+- "teammates" has Ada ask Ops and Research Buddy for 25 s before she replies (one working, one
+  queued); "handoffs" leaves her three for 40 s: one waiting on the person, one failed with a
+  reason and one that may have acted. Stop ends either.
+- Every second-round reply records the tools it used (`turn.tools`); "tools" adds 4 it left out.
+- Manage Members seats every Bot but the hidden Scout, which reads unavailable. `POST
+  /api/mock/room-members {"room": "launch-crew", "add": ["scout"], "remove": ["ops"]}` (with
+  `X-Hermes-Session-Token`, printed at start or fixed with `--token`) changes a
+  room's members as another device would: the room shows the divider, and a Save the app started
+  before it is refused with `room_membership_conflict`.
+- `-HERMES_GROUP_SHEET activity|settings|members` (with `-HERMES_OPEN group:<id>`) opens the
+  room's Activity, Group Settings, or Manage Members over Group Settings, once per launch.
+
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
 "Design review" has four members: Ada, Ops, Scout (hidden in the mock's roster) and Intern, a
@@ -1034,7 +1075,10 @@ drops every registration.
 A message with "key expired" fails its turn on Anthropic's key (Add Key… in the chat; the mock's
 `model.save_key` takes it), "signed out" on OpenAI Codex's sign-in. In a Bot chat "agent key
 expired" fails before the turn starts, as Hermes 1.0's agent does when it can't be built: a
-session `error` with the provider's `error_surface` and no turn end.
+session `error` with the provider's `error_surface` and no turn end. "safety" fails it the way a
+provider's safety block reached the app in #250: the provider's words in the reply's place, no
+`error`, `failure_reason` "unknown" and a surface with `retryable: false`. The failure row says the
+provider's words and offers no Try Again ([errors.md](errors.md) §8.2).
 
 A gateway behind an access gateway (`Tools/mock-hermes/access_gateway.py`,
 [connecting-and-voice.md](connecting-and-voice.md) §11): a stdlib reverse proxy, one port per mock

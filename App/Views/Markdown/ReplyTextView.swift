@@ -29,16 +29,13 @@ struct ReplyTextView: NSViewRepresentable {
     let reply: ReplyText
     /// The sentence Listen is reading (`docs/voice.md` §3).
     var highlight: SpokenSentence?
-    @State private var layoutTick = 0
 
     func makeNSView(context: Context) -> ReplyNSTextView {
         ReplyNSTextView(reply: reply)
     }
 
     func updateNSView(_ view: ReplyNSTextView, context: Context) {
-        _ = layoutTick
         view.environment.values = context.environment
-        view.onHeightSettle = { layoutTick &+= 1 }
         view.show(reply)
         view.light(highlight)
     }
@@ -667,14 +664,12 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     /// The same text laid out away from the view. A text view sizes its container to its own
     /// frame, so SwiftUI's question (how tall at this width) is answered here.
     private let measure = ReplyMeasure()
-    /// Coalesces rapid width changes (NSSplitView/Inspector collapse animations, live window drag)
-    /// so TextKit 2 doesn't re-layout every message at 60–120 Hz.
-    private var appliedLayoutWidth: CGFloat = 0
-    private var lastMeasuredWidth: CGFloat = 0
-    private var lastMeasuredHeight: CGFloat = 0
-    private var lastResizeTime: CFTimeInterval = 0
-    private var settleWorkItem: DispatchWorkItem?
-    var onHeightSettle: (() -> Void)?
+    /// The width the text is laid out at. The container doesn't follow the frame: while the width
+    /// moves with every frame (a live resize, a panel sliding) the text lays out again at most
+    /// every `ReplyRelayout.interval`, and once more when it settles (`docs/chat.md` §3c).
+    private var laidOutWidth: CGFloat?
+    private var lastLayout: TimeInterval = 0
+    private var settle: Task<Void, Never>?
 
     init(reply: ReplyText) {
         self.reply = reply
@@ -741,17 +736,11 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             text.addAttribute(.attachment, value: attachment, range: range)
         }
         heights = [:]
-        settleWorkItem?.cancel()
-        settleWorkItem = nil
-        appliedLayoutWidth = 0
-        lastMeasuredWidth = 0
-        lastMeasuredHeight = 0
-        lastResizeTime = 0
         textStorage?.setAttributedString(text)
         measure.load(text)
         setSelectedRange(NSRange(location: 0, length: 0))
         if bounds.width > 0 {
-            applyLayout(forWidth: bounds.width)
+            layOut(at: bounds.width)
         } else {
             placeBlocks()
         }
@@ -766,29 +755,21 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     // MARK: Size
 
     func height(for width: CGFloat) -> CGFloat {
-        if let height = heights[width] {
-            lastMeasuredWidth = width
-            lastMeasuredHeight = height
-            return height
-        }
+        if let height = heights[width] { return height }
         if let height = reply.heights.height(at: width) {
             heights[width] = height
-            lastMeasuredWidth = width
-            lastMeasuredHeight = height
             return height
         }
-        if (inLiveResize || (lastResizeTime > 0 && CACurrentMediaTime() - lastResizeTime < 0.12)),
-           lastMeasuredWidth > 0,
-           (inLiveResize || abs(width - lastMeasuredWidth) < 160) {
-            if !inLiveResize { scheduleSettle() }
-            return lastMeasuredHeight
+        // Laid out a moment ago at another width: the height of the lines on screen, until the
+        // width settles and SwiftUI asks again.
+        if let laidOutWidth, relayout(to: width) == .settleLater {
+            settleSoon()
+            return height(for: laidOutWidth)
         }
         // Not rounded: a block has a fractional height, and SwiftUI stacks it as it is.
         let height = measure.height(for: width) + textContainerOrigin.y + reply.bottom
         heights[width] = height
         reply.heights.record(height, at: width)
-        lastMeasuredWidth = width
-        lastMeasuredHeight = height
         return height
     }
 
@@ -800,24 +781,17 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let oldWidth = frame.size.width
         super.setFrameSize(newSize)
-        guard newSize.width > 0 else { return }
-        if abs(newSize.width - appliedLayoutWidth) <= 0.25 {
+        switch relayout(to: newSize.width) {
+        case .now:
+            layOut(at: newSize.width)
+        case .settleLater:
+            settleSoon()
+        case .keep:
+            measureBars()
+            placeBlocks()
             if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
-            return
         }
-        let now = CACurrentMediaTime()
-        let isRapid = appliedLayoutWidth > 0 && oldWidth > 0 && (
-            inLiveResize
-            || ((now - lastResizeTime) < 0.12 && abs(newSize.width - appliedLayoutWidth) < 160)
-        )
-        lastResizeTime = now
-        if isRapid {
-            if !inLiveResize { scheduleSettle() }
-            return
-        }
-        applyLayout(forWidth: newSize.width)
     }
 
     override func viewDidEndLiveResize() {
@@ -825,53 +799,51 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         settleNow()
     }
 
-    private func applyLayout(forWidth width: CGFloat) {
-        settleWorkItem?.cancel()
-        settleWorkItem = nil
-        if let container = textContainer, abs(container.size.width - width) > 0.25 {
-            container.size = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-            layout.invalidateLayout(for: layout.documentRange)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            settle?.cancel()
+            settle = nil
         }
-        appliedLayoutWidth = width
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func relayout(to width: CGFloat) -> ReplyRelayout {
+        ReplyRelayout.decide(laidOut: laidOutWidth, width: width, inLiveResize: inLiveResize,
+                             sinceLayout: ProcessInfo.processInfo.systemUptime - lastLayout)
+    }
+
+    /// Lays the text out at `width` and puts everything that sits on it in place.
+    private func layOut(at width: CGFloat) {
+        settle?.cancel()
+        settle = nil
+        if let container = textContainer, container.size.width != width {
+            container.size = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        }
+        laidOutWidth = width
+        lastLayout = ProcessInfo.processInfo.systemUptime
         measureBars()
         placeBlocks()
         needsDisplay = true
         if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
     }
 
-    private func settleNow() {
-        settleWorkItem?.cancel()
-        settleWorkItem = nil
-        guard window != nil, bounds.width > 0 else { return }
-        lastResizeTime = 0
-        let width = bounds.width
-        if abs(width - appliedLayoutWidth) > 0.25 {
-            applyLayout(forWidth: width)
-        }
-        let exactHeight = height(for: width)
-        if abs(exactHeight - bounds.height) > 0.5 {
-            invalidateIntrinsicContentSize()
-            needsLayout = true
-            superview?.needsLayout = true
-            onHeightSettle?()
-        }
-    }
-
-    private func scheduleSettle() {
-        settleWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
+    private func settleSoon() {
+        settle?.cancel()
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ReplyRelayout.interval))
+            guard !Task.isCancelled else { return }
             self?.settleNow()
         }
-        settleWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: item)
     }
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil {
-            settleWorkItem?.cancel()
-            settleWorkItem = nil
-        }
-        super.viewWillMove(toWindow: newWindow)
+    /// The width held still: the text lays out at it, and SwiftUI asks for its height again when
+    /// the one it was given was the old lines'.
+    private func settleNow() {
+        settle?.cancel()
+        settle = nil
+        guard bounds.width > 0 else { return }
+        if bounds.width != laidOutWidth { layOut(at: bounds.width) }
+        if abs(height(for: bounds.width) - bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
     }
 
     // MARK: Quotes

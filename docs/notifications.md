@@ -518,6 +518,14 @@ Rules:
   command; the plugin sends both as `OPEN` even in the fallback notification, with no request id in
   the Live Activity (`notices.opens_only`; a card fill since plugin 1.4.3). From 1.4.4 a card fill
   is sealed as `smart_denied` too, so app builds from before card fills refuse its Allow as well.
+- From plugin 1.4.11 an approval also seals `command_is_exact`, true only when the preview is the
+  command itself. Redaction, whitespace folded onto one line (a tab, a newline, a double space, a
+  leading or trailing space), the 600-character clip and a cut to fit the 4096-byte payload each
+  make it false, and a non-empty incomplete preview always ends in "…" so older app builds refuse
+  it too. Such a notice goes as `OPEN`, a memory save included; its Live Activity carries no
+  request id when the preview itself is incomplete. The app refuses Allow and Save for
+  `command_is_exact: false` (`PushNotice.carriesWholeCommand`); a notice from an older plugin has
+  no flag and is judged by its length and "…" as before.
 - Approval text is decoded through `VisibleText`, so invisible and reordering characters show as
   their codes (`⟨U+202E⟩`) on the notification, the expanded view and the Live Activity.
 - **More Options…** opens the chat with the approval card docked, showing every answer it allows
@@ -578,6 +586,23 @@ Rules:
 - Answering in the background needs the gateway reachable from the device (the same network,
   Tailscale and so on). If it isn't, the failure notification gives that cause; the app shows its
   offline banner when opened.
+
+### 3.1 What the Watch sees
+
+Hermes has no Apple Watch app. A paired Watch shows the iPhone's notifications as watchOS mirrors
+them, and an action tapped there runs on the iPhone, which answers in the background as above.
+
+- An approval raised while the iPhone is locked reaches the Watch with Allow Once and Deny, and
+  either one answers it from the wrist. A notice that opens the chat instead (a flagged command, a
+  card fill, a command that's cut or not shown whole) has no Allow Once there either: it's answered
+  on the chat's card in the app.
+- While the iPhone is awake and in use, watchOS doesn't mirror notifications to the Watch at all.
+  That is watchOS's own rule, not the app's: to answer from the wrist, lock the iPhone first.
+- When a banner doesn't show the actions under it, expanding the notification, or long-pressing it
+  in Notification Center, shows them.
+- iMessage through BlueBubbles is no way around this. The gateway can only send as the owner's own
+  Apple ID, so an answer typed on the Watch arrives as `isFromMe`, and Hermes's BlueBubbles adapter
+  drops it by design.
 
 ## 4. Live Activity and Dynamic Island
 

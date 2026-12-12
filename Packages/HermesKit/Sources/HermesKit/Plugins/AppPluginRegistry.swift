@@ -45,7 +45,9 @@ extension AppPlugin {
         public init() {}
     }
 
-    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.10 reads a chat's
+    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.11 says whether an
+    /// approval's preview is the whole command (`command_is_exact`) and opens the app for one that
+    /// isn't, same access. 1.4.10 reads a chat's
     /// title through Hermes's storage interface on Hermes 0.23.4 and newer, whose old session store
     /// warns and has no titles, same access. 1.4.9 runs on a Windows
     /// gateway host (its lock, state file and process checks), same access. 1.4.8 counts only requests
@@ -69,12 +71,13 @@ extension AppPlugin {
     /// Settings → Setup → Priority); 1.2.1 sent no notice for a turn that ends in "[SILENT]".
     public static let push = AppPlugin(
         name: "hermes-app-push", repo: "vburojevic/hermes-app-push",
-        ref: "0eabfd75e367e5c705b7d7a79a8aa9cc9b1a344c", version: "1.4.10", minimumVersion: "1.4.10",
+        ref: "b53aacf061b8bdfbf51fc0954b0f45b324a01564", version: "1.4.11", minimumVersion: "1.4.11",
         capabilities: ["1.0.0": pushAccess, "1.1.0": pushAccess, "1.2.0": pushAccess, "1.2.1": pushAccess, "1.3.0": pushAccess,
                        "1.3.1": pushAccess, "1.3.2": pushAccess, "1.4.0": pushAccess, "1.4.1": pushAccess, "1.4.2": pushAccess,
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
                        "1.4.7": pushCapabilities(since147: true), "1.4.8": pushCapabilities(since147: true),
-                       "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true)],
+                       "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true),
+                       "1.4.11": pushCapabilities(since147: true)],
         moments: [.ask, .notificationsPrime],
         words: pushWords
     )
@@ -186,7 +189,7 @@ extension AppPlugin {
                   body: String(localized: "Hermes App Push is installed on \(gateway) but turned off, so this \(deviceName) gets no notifications."))
         }
         words.missingEffect = String(localized: "Their chats, routines and Bot Chats can’t send notifications until it’s there.")
-        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies finish first.")
+        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies get a short time to finish, then stop.")
         return words
     }
 

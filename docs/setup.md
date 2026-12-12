@@ -32,6 +32,8 @@ setting by itself, and a check never costs money (no model calls).
 | `limited` | Partly set up | Works in a lesser way; the fallback line says how and why |
 | `notSetUp` | Not set up | Doesn't work until it's set up, and nothing stands in for it |
 | `unknown` | Can't check | The app can't tell: the gateway is out of reach, or the check needs Bot Mode |
+| `starting` | Starting… | Hermes is bringing it up by itself; the app reads it again until it's ready (§4.25) |
+| `notRunning` | Not running | Set up, but stopped, and only the person can start it again (§4.25) |
 | `checking` | Checking… | Asking the gateway or the device |
 
 An older Hermes Agent without the route a feature needs is `notSetUp`, with
@@ -77,7 +79,7 @@ Buttons are verbs in title case: Turn On, Install…, Check Again, Learn More.
 
 | View | Where |
 |---|---|
-| `SetupStateLabel` | The state as a word and a symbol, in rows and cards: Ready `checkmark.circle.fill` (green), Partly set up `exclamationmark.circle.fill` (orange), Not set up `circle.dashed` (secondary), Can't check `questionmark.circle`, Checking… a `Spinner` after 0.5 s. `SetupStatus.State.word` and `.symbol` hold them |
+| `SetupStateLabel` | The state as a word and a symbol, in rows and cards: Ready `checkmark.circle.fill` (green), Partly set up `exclamationmark.circle.fill` (orange), Not set up `circle.dashed` (secondary), Can't check `questionmark.circle`, Starting… `clock` (secondary, never a spinner: it isn't the app's own waiting; VoiceOver says "Starting"), Not running `exclamationmark.circle.fill` (orange), Checking… a `Spinner` after 0.5 s. `SetupStatus.State.word` and `.symbol` hold them |
 | `SetupSection` | A Form section on a Settings page: state and meaning, fallback, the fix (a button, or the feature's own controls), steps, Check Again, Learn More |
 | `SetupRow` | A Settings row opening the feature's page; Settings → Setup is a list of them. It reads the name, the state and its line (`SetupStatus.spokenLabel`), and offers the fix while there is something to fix (`offersFix`): a VoiceOver action on iPhone and iPad, a button before the chevron on the Mac |
 | `FeatureSetupPage` | The page a `SetupRow` opens when the feature has no page of its own |
@@ -99,8 +101,9 @@ Buttons are verbs in title case: Turn On, Install…, Check Again, Learn More.
   when the page or the row appears and again when Bot Mode connects or drops; each read lands as it
   comes back and gives up after 20 s, and a status waiting on a read says Checking… the first time
   round.
-- **Check Again** reads everything again: a toolbar button on iPhone and iPad (glass, beside Done on
-  iPad), a button beside the count on the Mac, with ⌘R. ⌘R is the Chat menu's Reload Conversation,
+- **Check Again** reads everything again, and first connects a stopped Bot Mode once more (§4.1): a
+  toolbar button on iPhone and iPad (glass, beside Done on iPad), and pull to refresh there; a
+  button beside the count on the Mac, with ⌘R. ⌘R is the Chat menu's Reload Conversation,
   so while Setup is the Settings tab shown, the list or a feature's page, that item reads Check
   Again and runs it (the `tryAgain` focused value), and ⌘R never reloads the chat behind the
   Settings window; the item is dimmed while a check runs. During the first check the button is
@@ -177,11 +180,18 @@ that failed on an address that turned out (`BackendClient.check()`) to be the ga
 (above) sets `BotRoster.stop`. Then no retry, poll or network change sends anything:
 `BackendClient` itself fails signed-in requests and opens no socket (`connectGatewaySocket`) while
 `isRefused`, so the backend hears about two requests and then nothing. The stop lifts when the
-address, the sign-in
-or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in (the backend may
-have been fixed since), or when the person asks again (Check Again in Settings → Setup, Retry, a
-reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
-ran.
+address, the sign-in or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in
+(the backend may have been fixed since), or when the person asks again (Retry, a reconnect, or
+Check Again anywhere in Settings → Setup). Before, a refused sign-in was asked again every few
+seconds for as long as the app ran.
+
+Every Check Again the person asks for in Setup goes through `SetupCenter.checkAgain()`: the list's
+button, ⌘R and pull to refresh, the stop's card, and Check Again on a feature's page, Bot Mode's
+included. While Bot Mode is stopped (`GatewaySetupFacts.BotMode.checkAgainReconnects`) it first
+connects once more (`BotRoster.reconnectNow`, which lifts the stop), then reads everything again.
+The checks the page runs by itself, when it appears or Bot Mode connects or drops, never lift
+the stop. Before, Check Again on Bot Mode's own page only read the page again and sent the backend
+nothing, so the stop never lifted there.
 
 **A gateway's Webapp keeps its token to itself.** From Hermes 0.23 the gateway serves Bot Mode from
 its Webapp listener, whose start page never carries the session token (`html_token=False`,
@@ -788,6 +798,29 @@ Access is checked before Hermes's key, so a sign-in page never reads as a wrong 
 refusal is told apart from a dropped connection as
 [connecting-and-voice.md](connecting-and-voice.md) §11.2 says.
 
+### 4.25 Chats on the gateway
+
+`GatewaySetup.relay` (HermesKit, `Setup/SessionRelay.swift`, tested in `SetupTests.swift`
+`GatewayRelayTests`), from `/api/status` `session_relay` (Hermes Agent 1.0,
+`hermes_cli/web_server_session_relay.py` `SessionRelay.snapshot`: `mode`, `state`, `reason`). It
+says where Bot Mode's chats run: Hermes 1.0's backend relays them to the gateway, and closes a new
+socket with 4513 while the gateway can't take it ([errors.md](errors.md) §7.5). The row
+(`bubble.left.and.bubble.right`) sits after Bot Mode under Hermes on the gateway, and is hidden for
+an older Hermes, which doesn't send `session_relay`, and while Bot Mode isn't linked.
+
+| State | Told by | The row says | Its page says |
+|---|---|---|---|
+| Ready | `state: ready` | "Chats run on <host>'s gateway" | "Chats run on <host>'s gateway." |
+| Starting… | `state: starting`, or `unavailable` with a `gateway_starting:` reason other than `deadline` | "Starting Hermes"; fallback "Chats open as soon as it's running." | "Hermes is starting its gateway on <host>." |
+| Not running | `state: unavailable` with any other reason | The reason's line: "Stopped, couldn't restart" (`runtime_exited`, `runtime_start_failed`), "Hermes is updating" (`update_paused`, `gateway_draining`), "A different version" (`protocol_mismatch`), otherwise "The gateway isn't running"; fallback "Chats you already have stay on this <device>." | "<host>'s gateway stopped and couldn't restart, so Bots can't answer." (stopped), otherwise "<host>'s gateway isn't running, so Bots can't answer." |
+| Partly set up | `mode: local`: the backend runs chats itself | "Running in Hermes's backend for now"; fallback "Chats still work, without what only the gateway gives them." | "<host>'s gateway isn't running, so chats run in Hermes's backend for now." |
+
+Not running and Partly set up give the step "On <host>, start the gateway:" `hermes gateway
+start`, with Copy, and count as things to set up; Starting doesn't. While it says Starting,
+`SetupCenter` reads `/api/status` again every 4 s (`SessionRelay.rereadEvery`) until it doesn't,
+at most 30 times (two minutes, `rereadLimit`), and Check Again reads it at once. Setup reads
+`/api/status` for the row even while Bot Mode is stopped on a 4513, so the row tells why.
+
 ## 5. Mocks and launch flags
 
 `Tools/mock-hermes/setup.py` serves each "not set up" state: start the backend with `--setup
@@ -802,6 +835,8 @@ refusal is told apart from a dropped connection as
 | `turn-isolation` | `dashboard.turn_isolation: true` |
 | `no-driver` | `groups.capabilities.driver: false` |
 | `gateway-stopped` | `/api/status.gateway_running: false` |
+| (relay, `--session-relay`) | `--relay-state unavailable\|starting\|local\|ready` (and `--relay-reason <code>`), or `POST /api/mock/relay {"state", "reason", "close"}` while it runs (`{}` is ready again; `close: true` also closes open sockets with 4513): §4.25's states and the 4513 cards. Each `/api/status` read is logged with its number (`[backend] status read N: session_relay …`), so Check Again and the 4 s re-reads can be counted |
+| (relay, `--session-relay`) | `--active-agents COUNT`, or `POST /api/mock/active-agents {"count"}` (`null` counts the turns running): `/api/status.active_agents`, which the restart warning reads ([plugins.md](plugins.md) §2) |
 | `update` | `GET /api/hermes/update/check` says 12 commits behind; Update Hermes… (or /update) runs about 9 s, its log growing like the real one (an earlier run first, colour codes, a `\r` progress line, indented details; a 2 s "restart" answers 502), and moves the version to 0.22.0 |
 | `update-fails`, `update-owes`, `update-refused`, `update-slow` | the update exits 1 on a merge conflict; a partial run owes a plugin reinstall; Hermes runs from the desktop app bundle and refuses; the same run over 36 s (screenshots under load) |
 | (always, `app_plugins.py`) | /restart runs about 5 s of `hermes gateway restart` lines, then exit 0; `POST /api/mock/restart {"fails": true}` makes the next ones exit 1 |
@@ -841,6 +876,9 @@ opens one feature's page there (`checkpoints`, `board`, `learned`, `groupChats`,
   opens Edit Gateway.
 - Copy buttons copy the command; Learn More opens the docs page.
 - A slow or missing answer leaves only its own rows on Checking… or Can't check.
+- Chats on the gateway (§4.25) shows each of its four states from the relay mock, with VoiceOver
+  reading "Chats on the gateway, Starting, Starting Hermes"; a starting gateway turns Ready by
+  itself once the mock says `{}`, and the backend log shows one status read every 4 s until then.
 
 ## 7. A new feature
 

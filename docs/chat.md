@@ -143,7 +143,7 @@ marked missed while Hermes answered it ([follow-ups.md](follow-ups.md) §2).
 | `status.update` with a model switch ("⚠️ Model fallback: …", "↻ Switched to fallback: …", "✅ Primary model restored: …") | A fallback is a warning line once per switch; a restore is never shown (model switches, below) | `TurnWarnings` |
 | `message.complete` | The header turns into its finished form; actions appear; `usage` is kept for the footer, and `persisted_turn` (the turn's stored rows: `user_row_id`, `row_ids`, `final_assistant_row_id`) to find its stored copy by (one turn, one place, below) | `turnHeader`, `replyActions` |
 | `message.complete` with `status: interrupted` | "Stopped" badge under the partial reply, with the actions | footer |
-| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with `error` (or `failure_reason`) as the reason, or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown), Details when there's more, and Dismiss | `runFailedRow` |
+| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with Hermes's reason (`error`, else the text in the reply's place, else `error_surface`; never a bare "unknown", [errors.md](errors.md) §8.2), or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown; neither when `error_surface` says `retryable: false`), Details when there's more, and Dismiss | `runFailedRow` |
 | `message.complete` with `warning` | A warning line above the work | `TurnWarnings` |
 | `error` during a turn | Fails the turn with its `message` | `runFailedRow` |
 | `session.info` with `running: false` | The turn has settled on the backend; the app then fetches the stored transcript, which replaces the live rows in place. It counts only once Hermes has taken the prompt (its submit answered, or an event of its turn came): Hermes says the session is idle while it builds a chat's agent, before it takes the prompt, and ending the turn then emptied it (`TurnSettleGate`). A turn on screen never just vanishes: one that ended with nothing in it and no stored reply yet stays a turn still working (its shimmering live line, in a Bot Chat too: no typing bubble or dots, §4a), the chat read again every 5 s until the reply takes its place, and after 3 minutes it says "Hermes hasn't answered this here yet" with Reload (`AssistantTurn.endedEmpty`). One that never heard its end keeps its last state while the app finds out how it ended, by itself (`TurnRecovery`, one turn, one place, below). Only that fetch hands a turn on screen over to its stored rows: until it has, no other reload (the Bots' roster noticing the chat moved, a reconnect) redraws the chat, and the turn's rows are matched from the newest stored message from before it, taken as it started. When the socket died with the reply, a reload redrew the stored turn under the live one and the turn then took its own rows for history, so it showed twice (`TranscriptBuilder.newestBeforeTurn`) | |
@@ -514,8 +514,13 @@ that opens to them, and consecutive subagents share one row.
 The multimodal session stream sends `run.started`, `assistant.delta`, `assistant.commentary`,
 `tool.started`, `tool.completed`, `tool.failed`, `approval.request`, `assistant.completed` and
 `run.completed`; a dropped connection there ends the turn unless the run's status says it already
-finished. A run whose status Hermes no longer has (404: kept for an hour, and not over a restart)
-ended unheard, and the stored chat says how (`TurnRecovery`, above).
+finished. Its `approval.request` names its run (Hermes 1.0.0: `run_id`, `request_id`, `choices`,
+`timeout_s`, no `execution_generation`), and the answer goes to that run as `{choice, request_id}`
+with `POST /v1/runs/{run_id}/approval`, even when the turn never learned its run from
+`run.started`. With no run named or known, or no gateway connected, nothing goes and no receipt
+shows: the card stays up and a banner says why (`approve.noRun`, `approve.noRoster` in
+[errors.md](errors.md) §8.4). A run whose status Hermes no longer has (404: kept for an hour, and
+not over a restart) ended unheard, and the stored chat says how (`TurnRecovery`, above).
 
 Hermes keeps a run's events only while something listens: 300 s after the run was created, with
 no subscriber, it sweeps them, even while the run goes on, and drops the run's later events; the
@@ -749,6 +754,56 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   long press opens the message menu (§4).
 - **The person's own messages** are plain text, as in Hermes Desktop (§2a). A routine's, a
   webhook's or an automation's delivery is Markdown like a reply.
+- **Resizing** a window or sliding a panel lays a finished reply out again at most ten times a
+  second, and once more, exactly, when the width holds still (§3c).
+
+## 3c. Keeping the Mac quick
+
+What a chat does so resizing the window, showing a panel, switching places and a reply writing
+stay smooth, and so memory stays bounded however many chats a session opens. None of it changes
+what a chat shows: each point says what it does instead of the work it once did on every frame.
+
+1. **A reply follows the window's edge without laying out every frame.** A finished reply's text
+   view on the Mac (`ReplyTextView`) no longer lays its text out at every width a live resize or a
+   sliding Inspector or sidebar passes through: that was a whole layout of every reply on screen
+   per frame. While the width moves it lays out at most every 0.1 s, and keeps its last lines in
+   between (`ReplyRelayout`); when the resize ends, or the width holds still for 0.1 s, it lays out
+   at the final width and takes that height, so no reply ends up clipped or with a gap below it.
+   A jump of 160 pt or more outside a live resize (a window snapped, a panel shown at once) lays
+   out at once. Selection, the right-click menu, links and Listen work on the settled text as
+   before (§3).
+2. **The chat stays built while another place is shown (Mac).** Going from a chat to Bots,
+   Tasks, Skills or another place in the sidebar and back no longer builds the chat, its
+   transcript and its replies again: the last chat shown stays under the other place, hidden,
+   for as long as it stays loaded (§3c.5). While it's hidden it steps out:
+   - its toolbar, its window title and its Inspector go, so the place shown has its own;
+   - it counts as off screen (`screenChanged(shown: false)`), so it polls as a chat in the
+     background does, and its Inspector stops reading the chat's files and processes;
+   - it takes no clicks or keys (Return on an approval card, Cmd-Return, Escape), no focus, and
+     VoiceOver doesn't reach it;
+   - a Bot's cards stop updating, and Talk or a voice request waits for the chat to be shown.
+   Coming back shows it as it was left, scrolled where it was. iPhone and iPad build the chat
+   for each visit, as before.
+3. **Sizes the layout reads only where they matter.** The window's width reaches the views as
+   32 pt steps on the Mac (the split view itself still follows every point), the chat's own width
+   as the two widths that move Bot cards into the toolbar (824 and 948 pt), the composer's as
+   48 pt steps, and the transcript's and composer bar's heights as whole points. Read point by
+   point, each one redrew the chat, its toolbar or the composer on every frame of a resize. The
+   Mac skips what only iPhone and iPad use (the cards panel under the bar and its measurements).
+   iPhone and iPad keep exact widths: the iPad's Inspector placement compares the window's width
+   with the sidebar's.
+4. **A writing reply redraws the turn, not the chat.** The words of a reply, and the thinking
+   that comes before it, go into the turn as they arrive and redraw it at most 15 times a second
+   (§3); the rows and receipts around it are worked out again only when something other than the
+   words changed (a tool, a status, an approval, the end). A status line clearing, a new thinking
+   step, a tool or the end still show at once, and the settled reply is the whole text.
+5. **A dozen opened chats stay loaded.** Each gateway keeps the twelve chats opened most recently
+   (`ConversationCacheEviction`); opening a thirteenth lets the least recently opened one go, and
+   it loads again from Hermes when it's opened. A chat never goes while it's open, shown, the last
+   one shown, or has anything under way (`ConversationModel.canEvictFromCache`): a Talk call in
+   it, a turn running or finishing, an approval or a question waiting, queued or held messages, a half-written draft
+   or attachments, a running process, or an Inspector window of its own. Bots' chats waiting for
+   their first message stay too.
 
 ## 4. Interaction
 

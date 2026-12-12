@@ -321,18 +321,7 @@ struct ComposerView: View {
         .onChange(of: conversation.selectedWords.replies) { focused.wrappedValue = true }
         #endif
         .onChange(of: conversation.draft) { peek = nil }
-        .onChange(of: conversation.id) {
-            // Another chat in the same composer: the last one's menus, previews and dictation go.
-            if dictation.isActive { dictation.cancel() }
-            if recorder.isActive { recorder.cancel() }
-            slashSelection = nil
-            dismissedQueryStart = nil
-            showsAllSkills = false
-            pathItems = []
-            peek = nil
-            skillPeek = nil
-            photoSelection = []
-        }
+        .onChange(of: conversation.id) { resetForAnotherChat() }
         .onChange(of: field.query) { _, query in
             slashSelection = nil
             if query?.range.location != dismissedQueryStart { dismissedQueryStart = nil }
@@ -344,6 +333,19 @@ struct ComposerView: View {
         .onChange(of: activeQuery) { _, query in
             field.showsCapsule = !sections.isEmpty && query != nil
         }
+    }
+
+    /// Another chat in the same composer: the last one's menus, previews and dictation go.
+    private func resetForAnotherChat() {
+        if dictation.isActive { dictation.cancel() }
+        if recorder.isActive { recorder.cancel() }
+        slashSelection = nil
+        dismissedQueryStart = nil
+        showsAllSkills = false
+        pathItems = []
+        peek = nil
+        skillPeek = nil
+        photoSelection = []
     }
 
     /// The pills' Bots, skills and files.
@@ -539,7 +541,9 @@ struct ComposerView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: sizing.cornerRadius))
         .contentShape(RoundedRectangle(cornerRadius: sizing.cornerRadius, style: .continuous))
         .onTapGesture { if !recorder.isActive { focused.wrappedValue = true } }
-        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 48).rounded() * 48 } action: { panelWidth = $0 }
+        // Only the microphone's slide-to-cancel distance reads it, so 48 pt steps do: the exact
+        // width redrew the composer on every frame of a resize (`docs/chat.md` §3c).
+        .onGeometryChange(for: CGFloat.self) { LayoutBucket.rounded($0.size.width, step: 48) } action: { panelWidth = $0 }
     }
 
     /// Short on room for the reply bar's quotes (`replyQuotesCapped`): an iPhone with the keyboard

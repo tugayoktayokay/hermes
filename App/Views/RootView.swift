@@ -14,6 +14,10 @@ struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appearsActive) private var appearsActive
+    #if os(iOS) && HERMES_PUSH
+    /// The quick action this window was launched or woken with.
+    @EnvironmentObject private var quickActionScene: BotQuickActionSceneDelegate
+    #endif
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -236,6 +240,9 @@ struct RootView: View {
         .onOpenURL { url in
             if !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
+        #if os(iOS) && HERMES_PUSH
+        .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
+        #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
         #endif
@@ -367,6 +374,49 @@ struct RootView: View {
         #endif
         return true
     }
+
+    #if os(iOS) && HERMES_PUSH
+    /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): this window shows
+    /// the shortcut's gateway, then that Bot's chat with the composer focused. It waits up to 5 s
+    /// for the gateway's own Bot list, as a notification's tap does, then decides on what it
+    /// knows. A Bot or gateway that's gone opens nothing.
+    private func openBotShortcut(_ request: BotShortcutRequest?) async {
+        guard let target = request?.target else { return }
+        // A gateway another window shows, or none does, may not be connected yet: its Bot list is
+        // asked for here, so the window only moves once the Bot is known to be there.
+        app.workspaces[target.gatewayID]?.roster?.connectIfNeeded(quietly: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var switched = false
+        while !Task.isCancelled {
+            let roster = app.workspaces[target.gatewayID]?.roster
+            let route = BotMessageShortcut.route(
+                target, gatewayExists: app.workspaces[target.gatewayID] != nil, windowGatewayID: gatewayID,
+                bots: roster.flatMap { $0.hasLoaded ? $0.profiles.map(\.name) : nil },
+                isLive: roster?.hasLiveList == true, gaveUpWaiting: ContinuousClock.now >= deadline)
+            switch route {
+            case .switchGateway(let id):
+                // One switch only. If the window shows another gateway again, the person moved
+                // it, so the shortcut is dropped.
+                guard !switched else {
+                    quickActionScene.request = nil
+                    return
+                }
+                switched = true
+                app.select(id, in: router.windowID)
+            case .wait:
+                break
+            case .open(let profile):
+                windowWorkspace?.messageBot(profile)
+                quickActionScene.request = nil
+                return
+            case .unavailable:
+                quickActionScene.request = nil
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+    #endif
 
     /// A new gateway that other devices can reach goes straight to its pairing code on the Mac.
     /// `hermesapp://board/<project id>?card=<id>&gateway=<id>` (Copy Link, a card's push):
@@ -816,6 +866,8 @@ struct MainView: View {
             .mediaViewerHost()
             #if os(macOS)
             // ⌘K: the search palette over the window; a click outside closes it.
+            // Its animation stays inside the overlay: on the window, opening ⌘K animated every
+            // other change in the window that happened with it.
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
                     if let router, router.showsSearchPalette {
@@ -921,12 +973,15 @@ struct MainView: View {
         // kept the Mac's split view resizing it in a loop until AppKit gave up and crashed.
         .environment(\.windowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            // Only InspectorPresentation's maxPanelWidth reads windowWidth; quantizing avoids
-            // invalidating the entire split view on every pixel during window/panel animations.
-            let bucket = (width / 32).rounded() * 32
-            if bucket != windowWidth { windowWidth = bucket }
             #if os(macOS)
+            // The Mac reads it only for the Inspector's 60% limit, so it moves in 32 pt steps:
+            // every point of a live resize redrew the whole split view (`docs/chat.md` §3c).
+            // iPad compares the exact width with the sidebar's cutoff, so it keeps it.
+            let shown = LayoutBucket.rounded(width, step: 32)
+            if shown != windowWidth { windowWidth = shown }
             router?.layout.resize(to: Double(width))
+            #else
+            windowWidth = width
             #endif
         }
         #if os(macOS)
@@ -1165,77 +1220,60 @@ struct DetailView: View {
         #endif
     }
 
+    #if os(macOS)
+    /// The chat the screen keeps behind Bots, Tasks, Skills and projects: the last one shown.
+    @State private var warmChat: ConversationModel?
+    #endif
+
     var body: some View {
         // Read so the screen is resolved again when the selection stays the same: the selected
         // row picked again, or what the window opened on once the gateway answers (`DetailPass`).
         let _ = workspace.detailPass
         #if os(macOS)
+        // The chat screen stays under the other routes, still showing its last chat: going back
+        // to it was a rebuild of its transcript, composer and toolbar, much of a switch's long
+        // frame. Behind them it takes no clicks, keys or focus and counts as off screen
+        // (`docs/chat.md` §3c). Behind a route it sets no window title, so the route's shows.
+        let isChat = route == .chat
         ZStack {
-            // Keep ChatScreen alive across Chats ↔ Bots / Tasks / Skills switches so returning
-            // to a chat doesn't tear down and rebuild the transcript, composer, and toolbar.
-            ChatScreen(conversation: workspace.currentConversation, workspace: workspace, isActive: route == .chat)
-                .opacity(route == .chat ? 1 : 0)
-                .allowsHitTesting(route == .chat)
-                .accessibilityHidden(route != .chat)
-            if route != .chat {
-                secondaryRouteView
+            if !isChat {
+                routeScreen
+                    .zIndex(1)
             }
+            ChatScreen(conversation: isChat ? workspace.currentConversation : shownWarmChat,
+                       workspace: workspace, isActive: isChat)
+                .opacity(isChat ? 1 : 0)
+                .allowsHitTesting(isChat)
+                .disabled(!isChat)
+                .accessibilityHidden(!isChat)
+        }
+        .onChange(of: isChat ? ObjectIdentifier(workspace.currentConversation) : nil, initial: true) {
+            if route == .chat { warmChat = workspace.currentConversation }
         }
         .sheet(item: $workspace.openedFile) { file in
             GatewayFileSheet(file: file)
                 .environment(\.references, ReferenceContext(workspace: workspace))
         }
         #else
-        Group {
-            switch route {
-            case .botsHome:
-                if let roster = workspace.roster {
-                    BotsHomeView(roster: roster, workspace: workspace)
-                }
-            case .tasks:
-                TasksView(workspace: workspace)
-            case .skills:
-                SkillsView(workspace: workspace)
-            case .group(let id):
-                if let rooms = workspace.roster?.groupRooms, let chat = rooms.chat(for: id) {
-                    GroupChatScreen(chat: chat, rooms: rooms, workspace: workspace)
-                        .id(id)
-                } else {
-                    StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
-                }
-            case .project(let id), .board(let id), .projectChat(let id):
-                // The Board, and on iPhone a chat opened here, push over their project, so the
-                // back button and swipe are the system's and lead to the project
-                // (`docs/projects.md` §2).
-                ProjectHomeView(workspace: workspace, projectID: id)
-                    .navigationDestination(isPresented: boardShown(id)) {
-                        BoardScreen(workspace: workspace, projectID: id)
-                    }
-                    .navigationDestination(item: chatShown(id)) { conversationID in
-                        // By the conversation it pushed with: going back selects the project
-                        // before the chat has slid away, and it keeps its transcript meanwhile.
-                        ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
-                                   workspace: workspace)
-                    }
-                    .id(id)
-            case .allProjects:
-                AllProjectsView(workspace: workspace)
-            case .chat:
-                // One screen for every chat: opening another one swaps its data and its transcript,
-                // not the toolbar, the composer and its text view (that cost a long frame per switch).
-                ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
+        routeScreen
+            .sheet(item: $workspace.openedFile) { file in
+                GatewayFileSheet(file: file)
+                    .environment(\.references, ReferenceContext(workspace: workspace))
             }
-        }
-        .sheet(item: $workspace.openedFile) { file in
-            GatewayFileSheet(file: file)
-                .environment(\.references, ReferenceContext(workspace: workspace))
-        }
         #endif
     }
 
     #if os(macOS)
+    /// The last chat shown, while this window still has it (a gateway reset forgets it).
+    private var shownWarmChat: ConversationModel {
+        if let warmChat, workspace.loadedConversation(id: warmChat.id) === warmChat { return warmChat }
+        return workspace.currentConversation
+    }
+    #endif
+
+    /// The screen for the route. The Mac shows its chat screen apart, kept warm under the others.
     @ViewBuilder
-    private var secondaryRouteView: some View {
+    private var routeScreen: some View {
         switch route {
         case .botsHome:
             if let roster = workspace.roster {
@@ -1253,11 +1291,16 @@ struct DetailView: View {
                 StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
             }
         case .project(let id), .board(let id), .projectChat(let id):
+            // The Board, and on iPhone a chat opened here, push over their project, so the
+            // back button and swipe are the system's and lead to the project
+            // (`docs/projects.md` §2).
             ProjectHomeView(workspace: workspace, projectID: id)
                 .navigationDestination(isPresented: boardShown(id)) {
                     BoardScreen(workspace: workspace, projectID: id)
                 }
                 .navigationDestination(item: chatShown(id)) { conversationID in
+                    // By the conversation it pushed with: going back selects the project
+                    // before the chat has slid away, and it keeps its transcript meanwhile.
                     ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
                                workspace: workspace)
                 }
@@ -1265,10 +1308,16 @@ struct DetailView: View {
         case .allProjects:
             AllProjectsView(workspace: workspace)
         case .chat:
+            // One screen for every chat: opening another one swaps its data and its transcript,
+            // not the toolbar, the composer and its text view (that cost a long frame per switch).
+            // The Mac's is the warm one in `body`.
+            #if os(macOS)
             EmptyView()
+            #else
+            ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
+            #endif
         }
     }
-    #endif
 
     /// The project's Board is on show; going back from it shows the project.
     private func boardShown(_ id: String) -> Binding<Bool> {

@@ -361,6 +361,8 @@ final class ConversationModel: Identifiable {
     /// Hermes asked before switching to an expensive model (`confirm_required`): the chat keeps its
     /// model until the person confirms.
     var modelConfirmation: ModelConfirmation?
+    /// /restart waiting on its warning while replies run on the gateway (`alertRestartRunning`).
+    var pendingRestart: PendingRestart?
 
     struct ModelConfirmation: Identifiable, Equatable {
         let selection: ModelSelection
@@ -1213,9 +1215,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        if !redirectedParts.isEmpty {
-            rows = TranscriptBuilder.appending(redirectedParts, to: rows)
-        }
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveTurn { rows.append(.assistant(liveTurn)) }
         return rows
     }
@@ -1228,9 +1228,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        if !redirectedParts.isEmpty {
-            rows = TranscriptBuilder.appending(redirectedParts, to: rows)
-        }
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveOutline { rows.append(.assistant(liveOutline)) }
         return rows
     }
@@ -1240,7 +1238,8 @@ final class ConversationModel: Identifiable {
     /// Reads `liveOutline` rather than `liveRow` so `listRows` stays unsubscribed from `\.live`
     /// token-stream mutations.
     private var shownTurnReceipts: [TranscriptItem] {
-        guard !turnReceipts.isEmpty else { return [] }
+        // By the outline, which is there exactly while the turn is: the list doesn't redraw for
+        // each streamed word (`liveRow` would observe every one).
         guard liveOutline != nil else { return turnReceipts }
         return turnReceipts.filter { if case .notice(let notice) = $0 { notice.question == nil } else { true } }
     }
@@ -1370,14 +1369,6 @@ final class ConversationModel: Identifiable {
         if outline != liveOutline { liveOutline = outline }
         let plan = live?.turn.plan ?? []
         if plan != livePlan { livePlan = plan }
-    }
-
-    /// Safe to drop from the in-memory conversation cache when inactive: no running turn,
-    /// no queued or gateway-held follow-ups, no unsent draft, and no pending approval/user message.
-    var canEvictFromCache: Bool {
-        !isWorking && !isFinishing && live == nil && pendingUser == nil
-            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty
-            && waitingOnGateway == 0 && !hasDraftText && attachments.isEmpty && files.isEmpty
     }
 
     var canSend: Bool {
@@ -2539,6 +2530,17 @@ final class ConversationModel: Identifiable {
         catalog.load(roster: roster, profile: gatewayProfile)
     }
 
+    /// /update's or /restart's card: the job on the dashboard, or why it couldn't start.
+    private func startGatewayJob(_ name: String) {
+        let setup = workspace?.setup
+        let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
+        let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
+            ? .failed(.noBotModeCommand(name: name, headline: name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart))
+            : .running(nil))
+        if let ref { commandJobs[entry.id] = ref }
+        appendLocal(.command(entry))
+    }
+
     /// Runs a slash command. The app handles its own (new chat, rename, model, reasoning, retry,
     /// stop, steer, queue…); the rest run on the gateway (`slash.exec`, then
     /// `command.dispatch`), and the chat shows a command card with what came of it.
@@ -2631,12 +2633,16 @@ final class ConversationModel: Identifiable {
             // on its desktop surface, so the app starts them on the dashboard, as Settings →
             // Setup does, and the card streams their lines (`docs/setup.md` §4.2a).
             let setup = workspace?.setup
-            let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
-            let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
-                ? .failed(.noBotModeCommand(name: name, headline: name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart))
-                : .running(nil))
-            if let ref { commandJobs[entry.id] = ref }
-            appendLocal(.command(entry))
+            if name == "restart", let setup {
+                // Replies running on the gateway get only its drain time: ask first while any
+                // run (`alertRestartRunning`).
+                Task { [weak self] in
+                    let pending = await setup.confirmingRestart { [weak self] in self?.startGatewayJob(name) }
+                    self?.pendingRestart = pending
+                }
+                return
+            }
+            startGatewayJob(name)
             return
         case "goal":
             if hasArgument, !["clear", "stop", "off", "done"].contains(argument!.lowercased()) {
@@ -2851,6 +2857,19 @@ final class ConversationModel: Identifiable {
         processWatch?.cancel()
         processWatch = nil
         watchProcesses(lookingNow: true)
+    }
+
+    /// Nothing would be lost if the workspace let this chat go to keep its memory bounded
+    /// (`docs/chat.md` §3c): it isn't on screen, in an Inspector window or in a Talk call, no turn
+    /// runs or waits on an answer, nothing is queued or half-written, and no process of its own is
+    /// watched. It loads again from Hermes when it's opened.
+    var canEvictFromCache: Bool {
+        !isOnScreen && TalkCenter.shared.session?.conversation !== self
+            && !isWorking && !isFinishing && liveStorage == nil && pendingUser == nil
+            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty && waitingOnGateway == 0
+            && !hasDraftText && attachments.isEmpty && files.isEmpty && skills.isEmpty
+            && !processTracker.processes.contains(where: \.isRunning)
+            && inspectorStore?.detachedTabs.isEmpty != false
     }
 
     private func watchProcesses(lookingNow: Bool = false) {
@@ -4382,7 +4401,9 @@ final class ConversationModel: Identifiable {
                 continue
             case .listen, .watchStatus:
                 if case .success(let running) = status {
-                    if let approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                    if var approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                        // Its status lists it without the run: this is the run its answer goes to.
+                        approval.runID = approval.runID ?? runID
                         apply(.approvalRequested(approval))
                     }
                     applyRunQuestions(running, runID: runID, readAt: readAt)
@@ -4646,12 +4667,10 @@ final class ConversationModel: Identifiable {
     /// tenth of the Mac's main thread while it wrote (`docs/chat.md` §3). The new words fade in
     /// along the line either way. Anything else that changes the turn redraws it at once.
     private func applyToLive(_ event: SequencedTurnEvent) {
-        let isStreamDelta: Bool
-        switch event.event {
-        case .textDelta, .reasoning: isStreamDelta = true
-        default: isStreamDelta = false
-        }
-        guard isStreamDelta, liveStorage?.turn.state == .streaming else {
+        // Streamed words and reasoning change only the turn's text: they go in at once and the
+        // chat hears of them, mirrors included, once per frame or so (`docs/chat.md` §3). Anything
+        // else goes through `live`, which redraws and brings every mirror up to date at once.
+        guard liveStorage?.redrawsLater(for: event.event) == true else {
             live?.apply(event)
             return
         }
@@ -4662,14 +4681,7 @@ final class ConversationModel: Identifiable {
             try? await Task.sleep(for: .milliseconds(66))
             guard let self, !Task.isCancelled else { return }
             wordsRedraw = nil
-            // Pure text/reasoning deltas cannot change tools, approvals, file edits, outline or plan.
-            // Update only the two derived flags a text delta can affect, avoiding 15 Hz full scans.
-            if isWorking, !isReplying, liveStorage?.pendingText.isEmpty == false {
-                isReplying = true
-            }
-            if liveStatus != nil, connectionNote == nil, liveStorage?.status == nil {
-                liveStatus = nil
-            }
+            syncDerivedState()
             withMutation(keyPath: \.live) {}
         }
     }
@@ -4706,9 +4718,10 @@ final class ConversationModel: Identifiable {
                 ?? Problem.launchCredentialsGone(inTurnText: finished.turn.answer) {
                 turnError = TurnFailure(message: message, canRetry: false, problem: gone, turnID: finished.turn.id)
             } else {
+                let retryHelps = finished.turn.providerFailure?.retryHelps ?? true
                 turnError = TurnFailure(
                     message: message, canRetry: failureIsRetryable,
-                    problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable),
+                    problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable, retryHelps: retryHelps),
                     turnID: finished.turn.id, provider: finished.turn.providerProblem)
             }
         }
@@ -5293,13 +5306,23 @@ final class ConversationModel: Identifiable {
             respondInBotChat(to: approval, with: choice, landed: landed, again: again)
             return
         }
-        guard let runID = live?.runID, let client = workspace?.client else { return }
+        // The run that asked, as its event named it: a session stream's approval can come to a turn
+        // that never learned its run (`docs/chat.md` §2). Nothing goes without both, and the card
+        // stays up to be answered (`docs/errors.md` §8.4 approve.noRoster, approve.noRun).
+        guard let client = workspace?.client else {
+            showBanner(.answerNotSent(gateway: gatewayName))
+            return
+        }
+        guard let runID = approval.answeringRun(turnRunID: live?.runID) else {
+            showBanner(.answerNoRun)
+            return
+        }
         runApprovals.answer(approval.id)
         apply(.approvalResolved(requestID: approval.requestID))
         sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary, landed: landed) { [weak self] cause in
             guard let self else { return }
             // The card comes back with the cause and Try Again; a turn that ended has no card to answer.
-            guard self.live?.runID == runID, self.isWorking, self.runApprovals.unanswer(approval.id) else {
+            guard self.live?.isTurn(ofRun: runID) == true, self.isWorking, self.runApprovals.unanswer(approval.id) else {
                 self.showBanner(Problem.answerFailed(cause).withoutButtons)
                 return
             }
@@ -5330,7 +5353,8 @@ final class ConversationModel: Identifiable {
                         addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                     }
                     return
-                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240 && self.live?.runID == runID {
+                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240
+                            && self.live?.isTurn(ofRun: runID) == true {
                     try? await Task.sleep(for: .seconds(min(30, 2 << min(attempt, 4))))
                 } catch {
                     failed(problem(error))
