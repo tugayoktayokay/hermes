@@ -1308,6 +1308,10 @@ struct TranscriptView: View {
         var landing = false
         /// The runway for the sent message has gone in; the glide goes once it's laid out.
         var landingArmed = false
+        /// The runway before its last change, and when that was: a change straight back to it is
+        /// the runway undoing itself (`updateRunway`).
+        var runwayBefore: CGFloat = -1
+        var runwayChangedAt: CFTimeInterval = 0
         var landingFallback: Task<Void, Never>?
         /// Counts glides, so a glide waiting for its frame (or its end) knows it's still the latest.
         var glide = 0
@@ -1566,7 +1570,16 @@ struct TranscriptView: View {
         if anchorKey != nil, let top = edge.anchorTop, let end = edge.tailEnd, room > 0 {
             target = max(0, (room - (end - top)).rounded(.up))
         }
-        if abs(target - runway) > 0.5 {
+        // Shrinking straight back to the height it just left: the change undid itself (the taller
+        // content brought a scroller, the narrower text re-wrapped, the room came back). Taking it
+        // would flip the two forever inside one layout pass while the sidebar or a panel slides,
+        // and the window would hang; the larger room stays until something else moves it.
+        let now = CACurrentMediaTime()
+        let flipsBack = target < runway && abs(target - edge.runwayBefore) <= 0.5
+            && now - edge.runwayChangedAt < 0.5
+        if abs(target - runway) > 0.5, !flipsBack {
+            edge.runwayBefore = runway
+            edge.runwayChangedAt = now
             var instant = Transaction()
             instant.disablesAnimations = true
             withTransaction(instant) { runwayRoom.height = target }
