@@ -949,10 +949,11 @@ struct MainView: View {
                 // system button is removed from the sidebar column: from around it, it stays. Only
                 // while narrow, and from a view behind the list: on the column itself, even
                 // removing nothing, it sent the sidebar's Filter into the toolbar's » overflow.
+                // Wide too: the system button collapses the split view with AppKit's own slide,
+                // and every frame of it re-lays the whole chat out (a visible hitch on a long
+                // chat). `NarrowWindow`'s button docks and hides the sidebar at once instead.
                 .background {
-                    if router?.layout.isNarrow == true {
-                        Color.clear.toolbar(removing: .sidebarToggle)
-                    }
+                    Color.clear.toolbar(removing: .sidebarToggle)
                 }
                 #endif
         } detail: {
@@ -1093,19 +1094,17 @@ private struct NarrowWindow: ViewModifier {
             .environment(\.panelOverChat, over)
             .toolbar(removing: over ? .title : nil)
             .toolbar {
-                if layout.isNarrow {
-                    ToolbarItem(placement: .navigation) {
-                        Button {
-                            router?.toggleSidebar()
-                        } label: {
-                            Image(systemName: "sidebar.left")
-                        }
-                        .accessibilityLabel("Show Sidebar")
-                        .help("Show Sidebar (⌃⌘S)")
-                        .accessibilityFocused($voiceOverOnButton)
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        router?.toggleSidebar()
+                    } label: {
+                        Image(systemName: "sidebar.left")
                     }
-                    .hidden(over)
+                    .accessibilityLabel(layout.showsSidebar ? "Hide Sidebar" : "Show Sidebar")
+                    .help(layout.showsSidebar ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)")
+                    .accessibilityFocused($voiceOverOnButton)
                 }
+                .hidden(over)
             }
             .overlay {
                 if over, let router {
@@ -1121,7 +1120,10 @@ private struct NarrowWindow: ViewModifier {
             .onChange(of: layout.docksSidebar, initial: true) { _, docks in
                 let visibility: NavigationSplitViewVisibility = docks ? .all : .detailOnly
                 guard columnVisibility != visibility else { return }
-                withAnimation(reduceMotion ? nil : Theme.snappy) { columnVisibility = visibility }
+                // At once, not animated: sliding the column re-lays the chat out on every frame.
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { columnVisibility = visibility }
             }
             .onChange(of: columnVisibility) { _, visibility in
                 let shown = visibility != .detailOnly
