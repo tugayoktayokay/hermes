@@ -283,7 +283,7 @@ final class InspectorModel {
         detachedTabs.remove(tab.id)
         showsOpenGrid = false
         select(tab.id)
-        if present { withAnimation(Theme.snappy) { isPresented = true } }
+        if present { setPresented(true) }
         save()
         return tab
     }
@@ -321,7 +321,7 @@ final class InspectorModel {
             let remaining = tabs
             selectedID = remaining.isEmpty ? nil : remaining[min(position, remaining.count - 1)].id
         }
-        if tabs.isEmpty { withAnimation(Theme.snappy) { isPresented = false } }
+        if tabs.isEmpty { setPresented(false) }
         save()
     }
 
@@ -342,12 +342,24 @@ final class InspectorModel {
         save()
     }
 
+    /// Shows or hides the panel. On the Mac its column appears at once: sliding it in re-laid
+    /// out the whole chat on every frame (the same hitch the sidebar had); elsewhere it animates.
+    private func setPresented(_ shown: Bool) {
+        #if os(macOS)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { isPresented = shown }
+        #else
+        withAnimation(Theme.snappy) { isPresented = shown }
+        #endif
+    }
+
     func toggle() {
         if isPresented {
-            withAnimation(Theme.snappy) { isPresented = false }
+            setPresented(false)
         } else {
             if tabs.isEmpty { showsOpenGrid = true }
-            withAnimation(Theme.snappy) { isPresented = true }
+            setPresented(true)
         }
     }
 
@@ -676,7 +688,7 @@ final class InspectorModel {
         if let existing = (pins.tabs + ownTabs).first(where: { $0.kind == .preview && target.matches($0.key) }) {
             detachedTabs.remove(existing.id)
             select(existing.id)
-            withAnimation(Theme.snappy) { isPresented = true }
+            setPresented(true)
         } else {
             open(.preview, key: url, title: label ?? target.displayURL)
         }
@@ -689,7 +701,7 @@ final class InspectorModel {
         let target = PreviewTarget(trimmed)
         if let existing = tabs.first(where: { $0.kind == .preview && PreviewTarget($0.key).matches(trimmed) }) {
             select(existing.id)
-            withAnimation(Theme.snappy) { isPresented = true }
+            setPresented(true)
             return
         }
         open(.preview, key: trimmed, title: target.displayURL)
@@ -796,9 +808,9 @@ final class InspectorModel {
     /// the chat, unless the sheet is already up.
     private func present(byHermes: Bool) {
         #if os(macOS)
-        withAnimation(Theme.snappy) { isPresented = true }
+        setPresented(true)
         #else
-        if prefersPanel { withAnimation(Theme.snappy) { isPresented = true } }
+        if prefersPanel { setPresented(true) }
         #endif
     }
 
