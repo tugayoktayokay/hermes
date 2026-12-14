@@ -232,7 +232,8 @@ struct SidebarView: View {
             }
         }
         if botRoster != nil || !isSearching {
-            InboxFilterSummary(workspace: workspace, bots: botRoster != nil)
+            // The filter that's on, above the rows it narrows (`docs/inbox.md` §5a).
+            InboxFilterSummary(workspace: workspace)
         }
         if let botRoster {
             BotRosterSections(roster: botRoster, workspace: workspace)
@@ -267,6 +268,7 @@ struct SidebarView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Settings", systemImage: "gearshape") { router?.sheet = .settings }
             }
+            // Both tabs filter: Chats by Show and Only, Bots by Only (`docs/inbox.md` §5a).
             ToolbarItem(placement: .bottomBar) { InboxFilterButton(workspace: workspace) }
             DefaultToolbarItem(kind: .search, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) { compose }
@@ -355,7 +357,8 @@ struct SidebarView: View {
     /// The rows above the list's own (the mode switcher, navigation rows and the Projects
     /// section), so states centre in the space below them.
     private var navigationHeight: CGFloat {
-        let switcher: CGFloat = isCompact && workspace.roster != nil ? 46 : 0
+        // The filter's heading card (`InboxFilterSummary`) sits above the list's own rows too.
+        let switcher: CGFloat = (isCompact && workspace.roster != nil ? 46 : 0) + (workspace.sidebarFilter != .all ? 60 : 0)
         guard botRoster == nil else { return switcher + CGFloat(isCompact ? 3 : 4) * SidebarMetrics.rowHeight }
         guard workspace.showsProjects else { return switcher + 2 * SidebarMetrics.rowHeight }
         let projects = workspace.projects!
@@ -371,8 +374,10 @@ struct SidebarView: View {
     private var sessionSections: some View {
         let shown = workspace.inboxSessions
         let listed = ChatListSnapshot.listed(shown, firstFrame: isFirstFrame)
-        ForEach(listed, id: \.stableID) { session in
-            sessionRow(session)
+        // Each row learns the key of the row under it, so it can drop its hairline above the
+        // selection while the selection is still read only by the rows (`docs/inbox.md` §2).
+        ForEach(InboxRowChrome.rowsBelow(listed) { $0.stableID }, id: \.row.stableID) { pair in
+            sessionRow(pair.row, below: pair.below)
         }
         // Nothing goes below a list cut for the first frame: it is whole a moment later.
         let isWhole = listed.count == shown.count
@@ -401,19 +406,19 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func sessionRow(_ session: HermesSession) -> some View {
+    private func sessionRow(_ session: HermesSession, below: String?) -> some View {
         if workspace.waitingChat(forKey: session.stableID) != nil {
-            waitingRow(session)
+            waitingRow(session, below: below)
         } else {
-            listedRow(session)
+            listedRow(session, below: below)
         }
     }
 
     /// A new chat whose first message waits for the gateway (`docs/chat.md` §4): nothing to mark,
     /// pin or archive on Hermes yet, so Delete is all it offers.
     @ViewBuilder
-    private func waitingRow(_ session: HermesSession) -> some View {
-        SessionRow(session: session, workspace: workspace)
+    private func waitingRow(_ session: HermesSession, below: String?) -> some View {
+        SessionRow(session: session, below: below, workspace: workspace)
             .contextMenu {
                 Button("Delete…", systemImage: "trash", role: .destructive) { deleting = session }
             }
@@ -427,11 +432,11 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func listedRow(_ session: HermesSession) -> some View {
+    private func listedRow(_ session: HermesSession, below: String?) -> some View {
         let key = session.stableID
         let isUnread = workspace.unread.badge(for: key).isUnread || workspace.unread.readMark(for: key) == .markedUnread
         let muted = workspace.unread.isMuted(key)
-        SessionRow(session: session, workspace: workspace)
+        SessionRow(session: session, below: below, workspace: workspace)
             .contextMenu { contextMenu(for: session) }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(key, isUnread: isUnread) }
@@ -619,7 +624,9 @@ struct SidebarView: View {
                 ) {
                     roster.isCreatingBot = true
                 }
-            } else if isSearching, !roster.profiles.contains(where: { $0.matchesInboxQuery(query) }) {
+            } else if isSearching, workspace.botInboxFilter == .all,
+                      !roster.profiles.contains(where: { $0.matchesInboxQuery(query) }) {
+                // Under a filter the list says what it missed itself (`bots.filter.empty`).
                 SidebarState(symbol: "magnifyingglass", title: String(localized: "No Bots match “\(query)”"))
             }
         }
@@ -670,23 +677,39 @@ struct SidebarView: View {
 /// rows, not the whole sidebar.
 private struct SessionRow: View {
     let session: HermesSession
+    /// The key of the chat under this one; nil for the last row.
+    let below: String?
     let workspace: BotWorkspace
+
+    @Environment(\.sidebarShowsSelection) private var showsSelection
 
     var body: some View {
         let item = SidebarItem.session(session.stableID)
         let isSelected = workspace.selection == item
+        let separates = InboxRowChrome.showsSeparator(
+            isLit: isSelected && showsSelection,
+            rowBelowIsLit: showsSelection && below.map { workspace.selection == .session($0) } == true,
+            isLast: below == nil
+        )
         Group {
             if workspace.inboxFilter == .needsYou {
-                InboxRequestRow(conversation: workspace.loadedConversation(forKey: session.stableID), openChat: { workspace.pick(item) }) {
+                // Under Needs You a row opens what Hermes is asking (`docs/inbox.md` §5a).
+                InboxRequestRow(key: session.stableID, conversation: workspace.loadedConversation(forKey: session.stableID),
+                                workspace: workspace, asker: String(localized: "Hermes"), isSelected: isSelected,
+                                height: InboxMetrics.rowHeight, openChat: { workspace.pick(item) }) {
                     ChatInboxRow(session: session, workspace: workspace)
                 }
             } else {
-                SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight, filter: workspace.inboxFilter) {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight) {
                     workspace.pick(item)
                 } label: {
                     ChatInboxRow(session: session, workspace: workspace)
                 }
             }
+        }
+        // On the row's content, which the list insets to the text on both sides (`chatRow.rule`).
+        .overlay(alignment: .bottom) {
+            if separates { RowSeparator() }
         }
         #if DEBUG
         .onAppear { LaunchTrace.mark("first chat row on screen (\(workspace.sessions.count) chats)", id: "first chat row") }

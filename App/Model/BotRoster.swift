@@ -568,8 +568,11 @@ final class BotRoster {
                 // Addresses the Keychain can't confirm yet, or a sign-in it refused to read: Bot
                 // Mode waits for them, rather than signing in wherever bots.json points or asking
                 // for a sign-in that is saved. The gateway's retries try again.
-                guard let bot = workspace?.bot, store.foundNone(.backendCredential, for: bot) else {
-                    state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
+                // The refused status goes with it, so a locked device says so (`bot.keychain`).
+                let bot = workspace?.bot
+                guard let bot, store.foundNone(.backendCredential, for: bot) else {
+                    let status = bot.flatMap { store.refusedStatus(.backendCredential, for: $0) }
+                    state = .failed(Problem.of(HermesError.keychainUnavailable(status: status), in: problemContext))
                     return
                 }
                 if link.signIn == .automatic {
@@ -577,7 +580,8 @@ final class BotRoster {
                 } else if try await reSignInWithStoredPassword() {
                     // Fresh session cookies saved via client.onCredentialChange.
                 } else if store.needsAnotherRead(bot) {
-                    state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
+                    let status = store.refusedStatus(.backendCredential, for: bot)
+                    state = .failed(Problem.of(HermesError.keychainUnavailable(status: status), in: problemContext))
                     return
                 } else {
                     state = .signInRequired(Problem.botSignInMissing(in: problemContext))
@@ -1685,10 +1689,10 @@ final class BotRoster {
         return try await socket.request(method, params)
     }
 
-    /// Changes to a stored chat (branch, rewind, move) when the socket's gateway has the session
-    /// authority, which takes them only as `session.mutate`; nil for an older gateway, which keeps
-    /// its one-call methods (`SessionMutation`).
-    /// `timeout` bounds each call: a compaction summarises the whole chat with a model.
+    /// Changes to a stored chat (branch, rewind, move, compact) when the socket's gateway has the
+    /// session authority, which takes them only as `session.mutate`; nil for an older gateway, which
+    /// keeps its one-call methods (`SessionMutation`). `timeout` bounds each call: compacting
+    /// summarizes the chat with a model first, so it waits longer.
     func sessionMutation(profile: String?, timeout: Duration = .seconds(60)) async throws -> SessionMutation? {
         guard try await sessionAuthority() else { return nil }
         return SessionMutation(profile: profile) { [weak self] method, params in

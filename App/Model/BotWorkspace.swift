@@ -139,7 +139,13 @@ final class BotWorkspace: Identifiable {
     /// those (Only).
     var inboxShow = InboxShow.atLaunch
     var inboxFilter = InboxFilter.all
-    var botInboxFilter = InboxFilter.all
+    /// The Bots list's own filter (`docs/inbox.md` §5a): Bots and group chats, never Show.
+    var botInboxFilter = InboxFilter.botsAtLaunch
+    /// Needs You answers sent from the list, by row (`docs/inbox.md` §5a). A row stays under
+    /// Needs You while its answer sends and briefly after, so its result can show.
+    var inlineAnswers: [String: InlineAnswer] = [:]
+    /// Each row's result timer, cancelled when the row lets go of its answer or the workspace goes.
+    @ObservationIgnored var inlineTasks: [String: Task<Void, Never>] = [:]
     /// A chat just archived, for Undo.
     var recentlyArchived: HermesSession?
     /// Where it was archived from: Undo shows there, once per window.
@@ -448,6 +454,8 @@ final class BotWorkspace: Identifiable {
     /// The Skills page's list, kept while the app runs so Skills opens on it at once.
     private(set) var skillCatalog = SkillCatalog()
     private(set) var isLoadingSkills = false
+    /// Skills whose switch is being saved.
+    @ObservationIgnored private var savingSkills: Set<String> = []
     /// Counts the turns that wrote a skill, so a Skills page on screen reads its list again.
     private(set) var skillsGeneration = 0
 
@@ -470,14 +478,45 @@ final class BotWorkspace: Identifiable {
               force || skillCatalog.needsLoad(from: address, isOnline: connection.isOnline) else { return }
         isLoadingSkills = true
         defer { isLoadingSkills = false }
-        do {
-            skillCatalog.received(try await client.skills(), from: address)
-        } catch {
+        // Bot Mode lists the skills that are off too, with their switches (`docs/bots-groups-skills.md` §3).
+        let profile = bot.profileName
+        let botMode: (@Sendable () async throws -> [Skill])? = roster.map { roster in
+            let backend = roster.boardClient
+            return { try await backend.backendSkills(profile: profile) }
+        }
+        switch await SkillCatalog.read(botMode: botMode, gateway: { try await client.skills() }) {
+        case .listed(let skills, let canToggle):
+            skillCatalog.received(skills, from: address, canToggle: canToggle)
+        case .failed(let error, let gatewayOnly):
             // Skills closed before the answer: the next open asks again.
             guard !Task.isCancelled else { return }
             let context = problemContext(for: error)
-            skillCatalog.failed(Problem.skillsList(error, in: context), in: context, from: address)
+            skillCatalog.failed(Problem.skillsList(error, gatewayOnly: gatewayOnly, in: context), in: context, from: address)
         }
+    }
+
+    /// Turns a skill on or off over Bot Mode. The switch moves at once and goes back, with the
+    /// banner and Try Again, when Hermes doesn't save it (`docs/bots-groups-skills.md` §3).
+    func toggleSkill(_ name: String, enabled: Bool) async {
+        // One save per skill at a time, so answers can't land out of order.
+        guard let backend = roster?.boardClient, !savingSkills.contains(name),
+              skillCatalog.setEnabled(enabled, for: name) else { return }
+        savingSkills.insert(name)
+        defer { savingSkills.remove(name) }
+        do {
+            let saved = try await backend.toggleSkill(name: name, enabled: enabled, profile: bot.profileName)
+            skillCatalog.toggleSaved(name, enabled: saved)
+        } catch {
+            let context = problemContext(for: error)
+            skillCatalog.toggleFailed(
+                name, enabled: enabled,
+                problem: Problem.skillToggle(error, skill: name, enabled: enabled, in: context), in: context
+            )
+        }
+    }
+
+    func dismissSkillToggleFailure() {
+        skillCatalog.dismissToggleFailure()
     }
 
     /// The line under What Hermes Learned on Skills ("2 new skills this week · tidied today"),
@@ -852,7 +891,7 @@ final class BotWorkspace: Identifiable {
 
     /// The sidebar's rows in order: the group chats and Bots in Bots mode, else the chats.
     var sidebarOrder: [SidebarItem] {
-        if sidebarMode == .bots, roster != nil {
+        if filtersBots {
             let query = searchText.trimmingCharacters(in: .whitespaces)
             return inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map { .group($0.id) }
                 + inboxBots.filter { $0.matchesInboxQuery(query) }.map { .bot($0.name) }
@@ -1928,6 +1967,8 @@ final class BotWorkspace: Identifiable {
         widgets.tearDown()
         setupCenter?.tearDown()
         titleRefreshTasks.values.forEach { $0.cancel() }
+        inlineTasks.values.forEach { $0.cancel() }
+        inlineTasks.removeAll()
         botCardModels.values.forEach { $0.tearDown() }
         // Last, after the chats' `cancelAll` recounts that may have started it again.
         busyClearing?.cancel()

@@ -15,8 +15,11 @@ struct BotRosterSections: View {
     }
 
     var body: some View {
+        // A filter narrows the list to the Bots and group chats it matches; hidden Bots show only
+        // under All (`docs/inbox.md` §5a).
+        let filter = workspace.botInboxFilter
         let visible = workspace.inboxBots.filter { $0.matchesInboxQuery(query) }
-        let hidden = workspace.botInboxFilter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
+        let hidden = filter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
         Group {
             // Bots already listed stay; one quiet line above them says why they may be old.
             if let problem = roster.staleProblem {
@@ -24,7 +27,7 @@ struct BotRosterSections: View {
             }
             let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             if !visible.isEmpty || !rooms.isEmpty {
-                if workspace.botInboxFilter == .all {
+                if filter == .all {
                     SidebarSectionTitle(title: String(localized: "Your Bots"))
                 }
                 ForEach(rooms) { room in
@@ -34,20 +37,8 @@ struct BotRosterSections: View {
                     botRow(bot)
                 }
             }
-            if workspace.botInboxFilter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
-                Group {
-                    if query.isEmpty {
-                        CaughtUpState(filter: workspace.botInboxFilter, bots: true)
-                    } else {
-                        Text("No Bots match “\(query)”")
-                            .font(.headline)
-                            .foregroundStyle(Theme.secondaryText)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                    }
-                }
-                .modifier(SidebarRowInsets())
-                .accessibilityIdentifier("bots.filter.empty")
+            if filter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
+                filteredEmpty(filter)
             }
             if !hidden.isEmpty {
                 hiddenToggle(count: hidden.count)
@@ -75,11 +66,13 @@ struct BotRosterSections: View {
         let muted = workspace.unread.isMuted(key)
         return Group {
             if workspace.botInboxFilter == .needsYou {
-                InboxRequestRow(conversation: roster.botConversations[bot.name], openChat: { workspace.pick(item) }) {
+                // Under Needs You a row opens what the Bot is asking (`docs/inbox.md` §5a).
+                InboxRequestRow(key: key, conversation: roster.botConversations[bot.name], workspace: workspace,
+                                asker: bot.title, isSelected: isSelected, openChat: { workspace.pick(item) }) {
                     BotInboxRow(roster: roster, bot: bot, workspace: workspace)
                 }
             } else {
-                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
                     workspace.pick(item)
                 } label: {
                     BotInboxRow(roster: roster, bot: bot, workspace: workspace)
@@ -126,7 +119,7 @@ struct BotRosterSections: View {
         let key = UnreadStore.groupKey(room.id)
         let isSelected = workspace.selection == item
         let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
+        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
             workspace.pick(item)
         } label: {
             GroupInboxRow(room: room, roster: roster, workspace: workspace)
@@ -138,6 +131,24 @@ struct BotRosterSections: View {
             MuteMenu(unread: workspace.unread, key: key)
         }
         .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
+    }
+
+    /// A filter that matches nothing: what it looks for, or the search that missed, and a way
+    /// back to every Bot (`docs/inbox.md` §5a).
+    @ViewBuilder
+    private func filteredEmpty(_ filter: InboxFilter) -> some View {
+        Group {
+            if query.isEmpty {
+                CaughtUpState(filter: filter, bots: true) { workspace.botInboxFilter = .all }
+            } else {
+                CaughtUpState(searchMiss: query, filter: filter) { workspace.botInboxFilter = .all }
+            }
+        }
+        .padding(.vertical, 24)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("bots.filter.empty")
     }
 
     /// "Hidden · 2": folds the hidden Bots away.

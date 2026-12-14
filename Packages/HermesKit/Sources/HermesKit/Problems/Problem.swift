@@ -40,6 +40,8 @@ public struct Problem: Sendable, Equatable {
         case learnMore(WebPage)
         case install, turnOn
         case reload, sendAgain, stopAgain, newChatWithMessage, newChat, setUpBotMode, addKey, chooseProvider
+        /// Opens the gateway's editor on its Bot Mode link, for a feature only Bot Mode has.
+        case linkBotMode
         /// The Mac app's own update check (Sparkle), for a fix only a newer app has.
         case checkForUpdates
 
@@ -69,6 +71,7 @@ public struct Problem: Sendable, Equatable {
             case .newChatWithMessage: String(localized: "New Chat with This Message")
             case .newChat: String(localized: "New Chat")
             case .setUpBotMode: String(localized: "Set Up Bot Mode…")
+            case .linkBotMode: String(localized: "Link Bot Mode…")
             case .addKey: String(localized: "Add Key…")
             case .chooseProvider: String(localized: "Choose a Provider…")
             case .checkForUpdates: String(localized: "Check for Updates…")
@@ -347,8 +350,8 @@ extension Problem {
                 headline: String(localized: "No key for \(context.nameWord) on this \(context.deviceWord)"),
                 fix: [String(localized: "Paste the gateway's API_SERVER_KEY in Edit Gateway, or scan its pairing code.")],
                 actions: [.editGateway, .scanCode], status: String(localized: "No key"))
-        case .keychainUnavailable:
-            return keychainRead(nil, in: context)
+        case .keychainUnavailable(let status):
+            return keychainRead(status.map { .unexpectedStatus($0) }, in: context)
         case .unauthorized:
             return keyRejected(in: context)
         case .notFound(let message):
@@ -371,7 +374,10 @@ extension Problem {
                 fix: [String(localized: "Try fewer or smaller images.")], detail: http(413))
         case .server(let status, let code, let message):
             if let code, message == code, let words = HermesError.storeRefusals[code] {
-                return Problem("chat.refused", .chat, "§8.3", tone: .refusal, headline: words, detail: http(status))
+                // The 503s (busy storage, a retiring runtime, a chat that moved) go through when sent again.
+                return Problem(
+                    "chat.refused", .chat, "§8.3", tone: .refusal, headline: words,
+                    actions: error.isTransient ? [.tryAgain] : [], detail: http(status))
             }
             if error.isRefusal, let message {
                 return Problem("chat.refused", .chat, "§8.3", tone: .refusal, headline: message, detail: http(status))
@@ -645,7 +651,7 @@ extension Problem {
             fix: [updateFix], actions: [.update, .checkAgain], detail: detail, status: String(localized: "Update Hermes"))
     }
 
-    private static var updateFix: String {
+    static var updateFix: String {
         String(localized: "Update Hermes Agent: in Settings → Setup → Hermes Agent, or run `hermes update`, then `hermes gateway restart`.")
     }
 

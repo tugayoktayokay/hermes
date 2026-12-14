@@ -479,6 +479,22 @@ Bot Mode, and `projects.*`; -32601 means an older Hermes (`hermes update`). All 
 project's home show Bot Mode's setup without it and the update step on an older Hermes
 ([projects.md](projects.md) §7). Docs: `user-guide/desktop`.
 
+### 4.9a Skills
+
+Skills lists the skills that are on without Bot Mode (`GET /v1/skills`). Bot Mode adds the skills
+that are off and a switch on each (`GET /api/skills`, `PUT /api/skills/toggle`,
+[bots-groups-skills.md](bots-groups-skills.md) §3). `GatewaySetup.skills`, listed under Features.
+
+| State | Told by | The app shows |
+|---|---|---|
+| Ready | Bot Mode online | "Lists every skill and turns them on or off." |
+| Checking | Bot Mode connecting | Checking… |
+| Partly set up | Bot Mode not linked or stopped | "Link Bot Mode to see skills that are off and turn skills on or off.", fallback "Skills lists the skills that are on.", Bot Mode's fix (Link Bot Mode… or its own), its steps when not linked |
+
+Skills itself shows the same row (iPhone) or card (iPad, Mac) below Tools and Apps while Bot Mode
+isn't linked. A Hermes older than 0.23.6 can't list skills without Bot Mode (`skill.listOld`):
+Link Bot Mode… or update Hermes. Docs: `user-guide/desktop`.
+
 ### 4.10 Learning and tidying
 
 `GET /api/curator` → `enabled`, `paused`. Turned off in config: Partly set up, Hermes still learns
@@ -531,7 +547,13 @@ again.", with Edit Sign-In…. On an Offline row, Check Again asks Bot Mode to r
 checks once it's back or 8 s have passed; a Bot Mode stop stays until its own fix
 ([notifications.md](notifications.md) §5). With push on, a plugin missing, older or turned off in
 some Bots, or a restart still to do, is Partly set up in the plugins page's words (`AppPluginStatus`, [plugins.md](plugins.md) §2); an update whose pin
-adds access reads "An update asks for more access" until the person allows it. Hermes Agent 0.23.3
+adds access reads "An update asks for more access" until the person allows it. Board work's Live
+Activity (iPhone and iPad) needs push plugin 1.5.0 or later: with an older one, push on and Live
+Activity and Board work on, the gateway's row on the Notifications page reads "Push on. Board work
+needs a plugin update." with Update…, which opens the plugin's review, once the app pins 1.5.0
+(`AppPushClient.offersBoardWorkUpdate`); before that the row reads "Push on". The fallback: turn
+Live Activities and every other notice keep working, and Board work starts none
+([notifications.md](notifications.md) §4.3, §5). Hermes Agent 0.23.3
 and newer run a plugin command only in a session, so the checks run in the gateway's Bot Chat there;
 without one, every check read Can't check ([notifications.md](notifications.md) §1.2). The Mac
 notifies while the app runs and needs no plugin. Installing the plugin is [plugins.md](plugins.md)
